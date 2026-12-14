@@ -1,0 +1,366 @@
+"""Typer + Rich CLI channel for Pulse v0.1.0."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Annotated
+
+import httpx
+import psutil
+import typer
+import uvicorn
+import websockets
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
+
+from pulse import __version__
+from pulse.config import RuntimeMode, find_project_root, load_providers, load_settings
+from pulse.core.agent import PulseEngine
+from pulse.core.schemas import StreamEvent
+from pulse.core.tier0 import format_system_stats
+from pulse.models.providers import list_ollama_running, unload_ollama_models
+from pulse.security.vault import KNOWN_VAULT_SLOTS, SecretVault
+
+app = typer.Typer(
+    name="pulse",
+    help="Pulse — Flash-fast local-first hybrid AI PC agent.",
+    no_args_is_help=True,
+)
+vault_app = typer.Typer(help="Manage API keys securely in Windows Credential Manager.")
+app.add_typer(vault_app, name="vault")
+
+console = Console()
+
+
+@asynccontextmanager
+async def _inprocess_engine(mode_override: RuntimeMode | None = None) -> AsyncIterator[PulseEngine]:
+    settings = load_settings()
+    if mode_override is not None:
+        settings.routing.default_mode = mode_override
+    providers = load_providers()
+    async with httpx.AsyncClient(http2=True, follow_redirects=True) as client:
+        engine = PulseEngine(settings=settings, providers_cfg=providers, http_client=client)
+        await engine.network.probe_now()
+        yield engine
+
+
+def _format_badge(event: StreamEvent, meta_seen: StreamEvent | None = None) -> str:
+    tier = event.tier or (meta_seen.tier if meta_seen else None)
+    tier_label = tier.value if tier else "done"
+    prov = event.provider or (meta_seen.provider if meta_seen else "unknown")
+    model = event.model or (meta_seen.model if meta_seen else "")
+    model_part = f"/{model}" if model else ""
+    ms = f" | {event.latency_ms:.0f}ms" if event.latency_ms is not None else ""
+    route = f" (route {event.routing_ms:.1f}ms)" if event.routing_ms is not None else ""
+    red = f" | redacted:{event.redactions_count}" if event.redactions_count else ""
+    return f"[{tier_label} | {prov}{model_part}{ms}{route}{red}]"
+
+
+def _render_stream_event(
+    ev: StreamEvent, meta_seen: StreamEvent | None
+) -> tuple[StreamEvent | None, bool]:
+    """Render one StreamEvent frame; returns updated meta and whether an error occurred."""
+    if ev.type == "meta":
+        return ev, False
+    if ev.type == "token":
+        console.print(ev.delta, end="", highlight=False, markup=False)
+        return meta_seen, False
+    if ev.type == "done":
+        console.print()
+        console.print(_format_badge(ev, meta_seen), style="dim cyan", markup=False)
+        return meta_seen, False
+    if ev.type == "error":
+        console.print(f"\n[red]Error:[/red] {ev.error}", markup=True)
+        return meta_seen, True
+    return meta_seen, False
+
+
+async def _try_gateway_stream(
+    text: str, session_id: str, mode: RuntimeMode | None
+) -> bool:
+    settings = load_settings()
+    host = settings.gateway.host
+    port = settings.gateway.port
+    ws_url = f"ws://{host}:{port}/v1/ws"
+    try:
+        async with websockets.connect(ws_url, open_timeout=0.35) as ws:
+            payload = {
+                "text": text,
+                "session_id": session_id,
+                "mode": mode.value if mode else None,
+            }
+            await ws.send(json.dumps(payload))
+            meta_seen: StreamEvent | None = None
+            while True:
+                raw = await ws.recv()
+                raw_text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+                ev = StreamEvent.model_validate_json(raw_text)
+                meta_seen, had_error = _render_stream_event(ev, meta_seen)
+                if ev.type == "done" or had_error:
+                    return True
+    except Exception:
+        return False
+
+
+async def _run_ask(prompt_text: str, mode: RuntimeMode | None, session_id: str) -> None:
+    if await _try_gateway_stream(prompt_text, session_id, mode):
+        return
+
+    async with _inprocess_engine(mode) as engine:
+        meta_seen: StreamEvent | None = None
+        async for ev in engine.stream_turn(prompt_text, session_id=session_id, mode=mode):
+            meta_seen, had_error = _render_stream_event(ev, meta_seen)
+            if had_error:
+                raise typer.Exit(code=1)
+
+
+@app.command()
+def ask(
+    prompt: Annotated[list[str], typer.Argument(help="Question or command for Pulse.")],
+    mode: Annotated[
+        RuntimeMode | None,
+        typer.Option("--mode", "-m", help="Override routing mode (auto, local, cloud)."),
+    ] = None,
+    session: Annotated[str, typer.Option("--session", "-s", help="Session ID.")] = "cli",
+) -> None:
+    """Ask Pulse a single question or run an instant local command."""
+    text = " ".join(prompt).strip()
+    if not text:
+        raise typer.BadParameter("Prompt cannot be empty.")
+    asyncio.run(_run_ask(text, mode, session))
+
+
+async def _run_chat_repl(initial_mode: RuntimeMode | None) -> None:
+    async with _inprocess_engine(initial_mode) as engine:
+        active_mode = initial_mode or engine.settings.routing.default_mode
+        online_str = "online" if engine.network.is_online else "offline"
+        console.print(
+            Panel.fit(
+                f"[bold cyan]Pulse v{__version__}[/bold cyan] • "
+                f"mode=[yellow]{active_mode.value}[/yellow] • "
+                f"network=[green]{online_str}[/green]\n"
+                "Type a prompt, `#local <msg>` for private offline mode, or `/help` for commands.",
+                title="Pulse Interactive Chat",
+            )
+        )
+
+        while True:
+            try:
+                user_input = console.input("[bold green]you>[/bold green] ").strip()
+            except (EOFError, KeyboardInterrupt):
+                console.print("\nBye!")
+                break
+
+            if not user_input:
+                continue
+
+            lower = user_input.lower()
+            if lower in {"/exit", "/quit", "exit", "quit"}:
+                console.print("Bye!")
+                break
+            if lower == "/clear":
+                engine.clear_session("repl")
+                console.print("[dim]Session cleared.[/dim]")
+                continue
+            if lower in {"/auto", "/local", "/cloud"}:
+                active_mode = RuntimeMode(lower[1:])
+                console.print(f"[yellow]Mode switched to {active_mode.value}[/yellow]")
+                continue
+            if lower == "/providers":
+                _print_providers_table(engine)
+                continue
+            if lower == "/status":
+                console.print(format_system_stats())
+                continue
+
+            meta_seen: StreamEvent | None = None
+            async for ev in engine.stream_turn(
+                user_input, session_id="repl", mode=active_mode
+            ):
+                meta_seen, _ = _render_stream_event(ev, meta_seen)
+
+
+def _print_providers_table(engine: PulseEngine) -> None:
+    table = Table(title="Pulse Provider Pool")
+    table.add_column("Provider", style="cyan")
+    table.add_column("Kind")
+    table.add_column("Model")
+    table.add_column("Keys")
+    table.add_column("State")
+    for item in engine.provider_health():
+        state = (
+            f"[yellow]cooldown ({item.cooldown_remaining_s}s)[/yellow]"
+            if item.in_cooldown
+            else ("[green]ready[/green]" if item.keys_configured > 0 else "[dim]no key[/dim]")
+        )
+        table.add_row(
+            item.name,
+            item.kind.value,
+            item.model,
+            str(item.keys_configured),
+            state,
+        )
+    console.print(table)
+
+
+@app.command()
+def chat(
+    mode: Annotated[
+        RuntimeMode | None,
+        typer.Option("--mode", "-m", help="Initial routing mode (auto, local, cloud)."),
+    ] = None,
+) -> None:
+    """Start an interactive streaming chat session with Pulse."""
+    asyncio.run(_run_chat_repl(mode))
+
+
+@app.command()
+def serve(
+    host: Annotated[str | None, typer.Option(help="Bind host (keep 127.0.0.1 for safety).")] = None,
+    port: Annotated[int | None, typer.Option(help="Gateway port.")] = None,
+) -> None:
+    """Start the local FastAPI + WebSocket Pulse Gateway daemon."""
+    settings = load_settings()
+    bind_host = host or settings.gateway.host
+    bind_port = port or settings.gateway.port
+    console.print(f"[cyan]Starting Pulse Gateway on http://{bind_host}:{bind_port}[/cyan]")
+    uvicorn.run("pulse.gateway.server:app", host=bind_host, port=bind_port, log_level="info")
+
+
+@app.command()
+def status() -> None:
+    """Show system hardware metrics, gateway state, and loaded local Ollama models."""
+    settings = load_settings()
+    console.print(Panel(format_system_stats(), title="PC Resources"))
+
+    async def _check() -> None:
+        async with httpx.AsyncClient(timeout=1.5) as client:
+            gw_state = "offline (start with `pulse serve`)"
+            try:
+                resp = await client.get(
+                    f"http://{settings.gateway.host}:{settings.gateway.port}/health"
+                )
+                if resp.status_code == 200:
+                    data = resp.json()
+                    gw_state = (
+                        f"running v{data['version']} (online={data['is_online']}, "
+                        f"mode={data['default_mode']})"
+                    )
+            except Exception:
+                pass
+            running = await list_ollama_running(client, settings.ollama.base_url)
+            loaded_txt = ", ".join(running) if running else "none (0 GB used)"
+            console.print(f"Gateway: [cyan]{gw_state}[/cyan]")
+            console.print(f"Ollama loaded RAM models: [yellow]{loaded_txt}[/yellow]")
+
+    asyncio.run(_check())
+
+
+@app.command()
+def unload() -> None:
+    """Immediately unload any running Ollama models from RAM."""
+    settings = load_settings()
+
+    async def _do() -> None:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            unloaded = await unload_ollama_models(client, settings.ollama.base_url)
+            if unloaded:
+                console.print(f"[green]Unloaded:[/green] {', '.join(unloaded)}")
+            else:
+                console.print("[dim]No Ollama models were loaded.[/dim]")
+
+    asyncio.run(_do())
+
+
+@app.command()
+def doctor() -> None:
+    """Run full environment, hardware, API key, and Ollama diagnostics."""
+    settings = load_settings()
+    providers = load_providers()
+    vault = SecretVault()
+    vm = psutil.virtual_memory()
+
+    table = Table(title=f"Pulse Doctor (v{__version__})")
+    table.add_column("Check", style="cyan")
+    table.add_column("Result")
+    table.add_row("Project Root", str(find_project_root()))
+    table.add_row("Python", sys.version.split()[0])
+    table.add_row(
+        "Memory",
+        f"{vm.available / (1024**3):.2f} GB free / {vm.total / (1024**3):.2f} GB total",
+    )
+
+    async def _probe() -> tuple[bool, str]:
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            try:
+                r = await client.get(f"{settings.ollama.base_url.rstrip('/')}/api/tags")
+                if r.status_code == 200:
+                    models = [m["name"] for m in r.json().get("models", []) if "name" in m]
+                    detail = ", ".join(models) if models else "reachable (no models pulled yet)"
+                    return True, detail
+                return False, f"HTTP {r.status_code}"
+            except Exception:
+                return False, "not running (on-demand fallback unavailable until Ollama starts)"
+
+    ollama_ok, ollama_detail = asyncio.run(_probe())
+    ollama_style = "green" if ollama_ok else "yellow"
+    table.add_row("Ollama", f"[{ollama_style}]{ollama_detail}[/{ollama_style}]")
+
+    for spec in providers.sorted_enabled():
+        if spec.kind.value == "ollama":
+            continue
+        keys = vault.resolve_provider_keys(spec)
+        status_txt = (
+            f"[green]{len(keys)} key(s) ready[/green]"
+            if keys
+            else "[dim]not set (use `pulse vault set`)[/dim]"
+        )
+        table.add_row(f"API: {spec.name}", status_txt)
+
+    console.print(table)
+
+
+@vault_app.command("set")
+def vault_set(
+    slot: Annotated[
+        str,
+        typer.Argument(help=f"Key slot name (e.g., {', '.join(KNOWN_VAULT_SLOTS[:5])})."),
+    ],
+) -> None:
+    """Securely store an API key in Windows Credential Manager (masked input)."""
+    secret = typer.prompt(f"Enter API key for '{slot}'", hide_input=True)
+    vault = SecretVault()
+    vault.set_secret(slot, secret)
+    console.print(f"[green]Stored '{slot}' safely in Windows Credential Manager.[/green]")
+
+
+@vault_app.command("list")
+def vault_list() -> None:
+    """List configured vault slots with masked previews."""
+    vault = SecretVault()
+    configured = vault.list_configured_slots()
+    if not configured:
+        console.print("[yellow]No keys stored in Windows Credential Manager yet.[/yellow]")
+        console.print("Add one with: [cyan]pulse vault set gemini[/cyan]")
+        return
+    table = Table(title="Pulse Credential Vault")
+    table.add_column("Slot", style="cyan")
+    table.add_column("Value")
+    for slot, masked in configured.items():
+        table.add_row(slot, masked)
+    console.print(table)
+
+
+@vault_app.command("delete")
+def vault_delete(slot: Annotated[str, typer.Argument(help="Slot name to delete.")]) -> None:
+    """Delete an API key from Windows Credential Manager."""
+    vault = SecretVault()
+    if vault.delete_secret(slot):
+        console.print(f"[green]Deleted '{slot}' from vault.[/green]")
+    else:
+        console.print(f"[yellow]No key found for '{slot}'.[/yellow]")

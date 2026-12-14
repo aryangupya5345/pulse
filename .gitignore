@@ -1,0 +1,37 @@
+# Python & virtual environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+
+# Secrets & local environment (NEVER commit!)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets.yaml
+credentials.json
+
+# Runtime user data, logs, vector DBs, browser profiles
+data/
+logs/
+*.db
+*.sqlite
+*.sqlite3
+*.jsonl
+*.log
+
+# OS / IDE clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

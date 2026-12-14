@@ -1,0 +1,25 @@
+gateway:
+  host: "127.0.0.1"
+  port: 8765
+
+routing:
+  default_mode: "auto"            # auto | local | cloud
+  network_probe_interval_s: 10.0
+  network_probe_timeout_s: 1.5
+  cloud_connect_timeout_s: 3.0
+  cloud_read_timeout_s: 30.0
+  local_read_timeout_s: 120.0
+  max_history_turns: 12
+
+privacy:
+  redact_secrets_before_cloud: true
+  force_local_tags:
+    - "#local"
+    - "#private"
+    - "#offline"
+
+ollama:
+  base_url: "http://127.0.0.1:11434"
+  default_model: "qwen3:4b"
+  keep_alive: "3m"                # On-demand only; auto-unloads after 3 min idle
+  load_on_startup: false

@@ -1,0 +1,56 @@
+# Ordered Cloud Flash waterfall + On-Demand Local Ollama fallback.
+# You can register multiple keys per provider in Windows Credential Manager:
+#   pulse vault set gemini
+#   pulse vault set gemini_2
+
+providers:
+  - name: gemini
+    kind: gemini
+    enabled: true
+    priority: 1
+    base_url: "https://generativelanguage.googleapis.com/v1beta"
+    model: "gemini-2.5-flash"
+    fallback_model: "gemini-2.5-flash-lite"
+    vault_keys: ["gemini", "gemini_2", "gemini_3"]
+    env_vars: ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
+    cooldown_seconds: 60
+
+  - name: groq
+    kind: openai_compat
+    enabled: true
+    priority: 2
+    base_url: "https://api.groq.com/openai/v1"
+    model: "llama-3.3-70b-versatile"
+    vault_keys: ["groq", "groq_2"]
+    env_vars: ["GROQ_API_KEY"]
+    cooldown_seconds: 60
+
+  - name: cerebras
+    kind: openai_compat
+    enabled: true
+    priority: 3
+    base_url: "https://api.cerebras.ai/v1"
+    model: "llama-3.3-70b"
+    vault_keys: ["cerebras"]
+    env_vars: ["CEREBRAS_API_KEY"]
+    cooldown_seconds: 60
+
+  - name: openrouter
+    kind: openai_compat
+    enabled: true
+    priority: 4
+    base_url: "https://openrouter.ai/api/v1"
+    model: "google/gemini-2.0-flash-exp:free"
+    vault_keys: ["openrouter"]
+    env_vars: ["OPENROUTER_API_KEY"]
+    cooldown_seconds: 60
+
+  - name: ollama
+    kind: ollama
+    enabled: true
+    priority: 99
+    base_url: "http://127.0.0.1:11434"
+    model: "qwen3:4b"
+    vault_keys: []
+    env_vars: []
+    cooldown_seconds: 15
