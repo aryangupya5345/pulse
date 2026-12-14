@@ -7,10 +7,6 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from docx import Document
-from pypdf import PdfReader
-from send2trash import send2trash
-
 from pulse.security.policy import PolicyDecision, PolicyEngine
 from pulse.tools.registry import ToolRegistry, ToolSpec
 
@@ -27,6 +23,8 @@ def _read_file_sync(path: Path, start_line: int, max_lines: int) -> str:
 
     suffix = path.suffix.lower()
     if suffix == ".pdf":
+        from pypdf import PdfReader
+
         reader = PdfReader(str(path))
         pages: list[str] = []
         for idx, page in enumerate(reader.pages[:25], start=1):
@@ -35,6 +33,8 @@ def _read_file_sync(path: Path, start_line: int, max_lines: int) -> str:
                 pages.append(f"--- Page {idx} ---\n{txt}")
         text = "\n\n".join(pages) or "(PDF has no extractable text; may be scanned images)"
     elif suffix == ".docx":
+        from docx import Document
+
         doc = Document(str(path))
         text = "\n".join(p.text for p in doc.paragraphs if p.text.strip()) or "(empty DOCX)"
     else:
@@ -142,6 +142,8 @@ def register_filesystem_tools(registry: ToolRegistry, policy: PolicyEngine) -> N
         return f"Moved {src} -> {dst}"
 
     async def handle_trash(args: dict[str, Any]) -> str:
+        from send2trash import send2trash
+
         path = _resolve_path(str(args["path"]))
         if not path.exists():
             raise FileNotFoundError(f"Path not found: {path}")

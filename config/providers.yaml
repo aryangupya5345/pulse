@@ -11,6 +11,7 @@ providers:
     base_url: "https://generativelanguage.googleapis.com/v1beta"
     model: "gemini-2.5-flash"
     fallback_model: "gemini-2.5-flash-lite"
+    thinking_budget: 0
     vault_keys: ["gemini", "gemini_2", "gemini_3"]
     env_vars: ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
     cooldown_seconds: 60

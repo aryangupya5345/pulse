@@ -8,8 +8,6 @@ import re
 from typing import Any
 
 import httpx
-import trafilatura
-from ddgs import DDGS
 
 from pulse.security.policy import ActionTier, PolicyDecision, PolicyEngine
 from pulse.security.vault import SecretVault
@@ -56,6 +54,8 @@ async def _tavily_search(
 
 
 def _ddg_search_sync(query: str, max_results: int) -> list[dict[str, Any]]:
+    from ddgs import DDGS
+
     with DDGS() as ddgs:
         return list(ddgs.text(query, max_results=max_results))
 
@@ -107,6 +107,7 @@ def register_web_tools(
         )
         resp.raise_for_status()
         raw_html = resp.text
+        import trafilatura
 
         extracted = await asyncio.to_thread(
             trafilatura.extract,

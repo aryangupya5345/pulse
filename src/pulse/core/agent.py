@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -49,6 +50,20 @@ def build_default_registry(
     register_shell_tools(registry, policy)
     register_ocr_tools(registry)
     return registry
+
+
+_TOOL_HINT_RE = re.compile(
+    r"(?i)(?:\b(?:search|web|google|fetch|browse|url|link|news|latest|today|current|weather|"
+    r"price|stock|score|who is|file|files|folder|directory|path|read|write|save|create|"
+    r"edit|move|rename|delete|remove|trash|open|launch|start|app|apps|run|execute|"
+    r"powershell|cmd|terminal|shell|clipboard|copy|paste|screen|ocr|screenshot|"
+    r"cpu|ram|disk|battery|memory|process|processes|notepad|chrome|edge|vscode|"
+    r"whatsapp|spotify|2025|2026|2027)\b|https?://|~/|[a-z]:\\|\.(?:txt|md|py|pdf|docx|json|csv)\b)"
+)
+
+
+def _needs_tools(text: str) -> bool:
+    return bool(_TOOL_HINT_RE.search(text))
 
 
 class PulseEngine:
@@ -181,9 +196,10 @@ class PulseEngine:
         max_msgs = self.settings.routing.max_history_turns * 2
         window: list[ChatMessage] = [*history, user_msg][-max_msgs:]
 
-        gemini_tools = self.tools.to_gemini_tools() if enable_tools else None
-        openai_tools = self.tools.to_openai_tools() if enable_tools else None
-        max_steps = self.policy.config.limits.max_tool_steps if enable_tools else 1
+        use_tools = enable_tools and _needs_tools(decision.sanitized_text)
+        gemini_tools = self.tools.to_gemini_tools() if use_tools else None
+        openai_tools = self.tools.to_openai_tools() if use_tools else None
+        max_steps = self.policy.config.limits.max_tool_steps if use_tools else 1
 
         final_provider = "unknown"
         final_model = "unknown"

@@ -144,10 +144,14 @@ async def stream_gemini(
     if spec.fallback_model and spec.fallback_model != spec.model:
         models_to_try.append(spec.fallback_model)
 
+    gen_cfg: dict[str, Any] = {"temperature": 0.3}
+    if spec.thinking_budget is not None:
+        gen_cfg["thinkingConfig"] = {"thinkingBudget": spec.thinking_budget}
+
     payload: dict[str, Any] = {
         "contents": _to_gemini_contents(messages),
         "systemInstruction": {"parts": [{"text": system_prompt}]},
-        "generationConfig": {"temperature": 0.3},
+        "generationConfig": gen_cfg,
     }
     if gemini_tools:
         payload["tools"] = gemini_tools

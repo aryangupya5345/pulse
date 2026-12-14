@@ -9,9 +9,6 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-import mss
-import mss.tools
-
 from pulse.security.policy import ActionTier, PolicyDecision
 from pulse.tools.registry import ToolRegistry, ToolSpec
 
@@ -50,6 +47,9 @@ Write-Output $ocr.Text
 
 
 def _capture_and_ocr_sync(monitor_index: int) -> str:
+    import mss
+    import mss.tools
+
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
         tmp_path = Path(tmp.name)
 

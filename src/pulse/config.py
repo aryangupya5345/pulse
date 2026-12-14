@@ -85,6 +85,7 @@ class ProviderSpec(BaseModel):
     vault_keys: list[str] = Field(default_factory=list)
     env_vars: list[str] = Field(default_factory=list)
     cooldown_seconds: int = 60
+    thinking_budget: int | None = None
 
 
 class ProvidersConfig(BaseModel):

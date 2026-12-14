@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -46,9 +47,7 @@ async def _inprocess_engine(mode_override: RuntimeMode | None = None) -> AsyncIt
         settings.routing.default_mode = mode_override
     providers = load_providers()
     async with httpx.AsyncClient(http2=True, follow_redirects=True) as client:
-        engine = PulseEngine(settings=settings, providers_cfg=providers, http_client=client)
-        await engine.network.probe_now()
-        yield engine
+        yield PulseEngine(settings=settings, providers_cfg=providers, http_client=client)
 
 
 async def _cli_approval_cb(
@@ -108,10 +107,20 @@ def _render_stream_event(
     return meta_seen, False
 
 
+def _gateway_port_open(host: str, port: int) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=0.04):
+            return True
+    except OSError:
+        return False
+
+
 async def _try_gateway_stream(
     text: str, session_id: str, mode: RuntimeMode | None
 ) -> bool:
     settings = load_settings()
+    if not _gateway_port_open(settings.gateway.host, settings.gateway.port):
+        return False
     ws_url = f"ws://{settings.gateway.host}:{settings.gateway.port}/v1/ws"
     try:
         async with websockets.connect(ws_url, open_timeout=0.35) as ws:
