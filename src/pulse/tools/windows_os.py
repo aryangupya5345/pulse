@@ -1,0 +1,266 @@
+"""Native Windows OS tools: Start Menu discovery, app launch, clipboard, and sys stats."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import psutil
+
+from pulse.core.tier0 import format_system_stats
+from pulse.security.policy import ActionTier, PolicyDecision, PolicyEngine
+from pulse.tools.registry import ToolRegistry, ToolSpec
+
+_COMMON_APPS: dict[str, str] = {
+    "notepad": "notepad.exe",
+    "calculator": "calc.exe",
+    "calc": "calc.exe",
+    "paint": "mspaint.exe",
+    "explorer": "explorer.exe",
+    "file explorer": "explorer.exe",
+    "task manager": "taskmgr.exe",
+    "cmd": "cmd.exe",
+    "powershell": "powershell.exe",
+    "terminal": "wt.exe",
+    "windows terminal": "wt.exe",
+    "settings": "ms-settings:",
+    "chrome": "chrome.exe",
+    "google chrome": "chrome.exe",
+    "edge": "msedge.exe",
+    "microsoft edge": "msedge.exe",
+    "vscode": "code",
+    "vs code": "code",
+}
+
+
+def discover_start_menu_apps() -> dict[str, Path]:
+    """Scan Windows Start Menu directories for .lnk shortcuts."""
+    roots = [
+        Path(os.environ.get("APPDATA", ""))
+        / "Microsoft"
+        / "Windows"
+        / "Start Menu"
+        / "Programs",
+        Path(os.environ.get("PROGRAMDATA", ""))
+        / "Microsoft"
+        / "Windows"
+        / "Start Menu"
+        / "Programs",
+    ]
+    apps: dict[str, Path] = {}
+    for root in roots:
+        if not root.exists():
+            continue
+        for lnk in root.rglob("*.lnk"):
+            key = lnk.stem.lower()
+            apps.setdefault(key, lnk)
+    return apps
+
+
+def _clipboard_read_sync() -> str:
+    proc = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard -Raw"],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
+    return proc.stdout or "(clipboard empty)"
+
+
+def _clipboard_write_sync(text: str) -> None:
+    subprocess.run(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$input | Set-Clipboard",
+        ],
+        input=text,
+        text=True,
+        capture_output=True,
+        timeout=5,
+        check=True,
+    )
+
+
+def _launch_app_sync(target: str) -> str:
+    cleaned = target.strip()
+    low = cleaned.lower()
+
+    if low.startswith(("https://", "http://", "ms-settings:", "whatsapp:")):
+        os.startfile(cleaned)
+        return f"Opened URI: {cleaned}"
+
+    if low in _COMMON_APPS:
+        mapped = _COMMON_APPS[low]
+        if mapped.startswith("ms-"):
+            os.startfile(mapped)
+            return f"Opened Windows setting: {mapped}"
+        found = shutil.which(mapped)
+        if found:
+            subprocess.Popen([found], shell=False)
+            return f"Launched {cleaned} ({found})"
+
+    apps = discover_start_menu_apps()
+    if low in apps:
+        os.startfile(str(apps[low]))
+        return f"Launched Start Menu shortcut: {apps[low].name}"
+
+    fuzzy = [(name, p) for name, p in apps.items() if low in name]
+    if fuzzy:
+        fuzzy.sort(key=lambda item: len(item[0]))
+        best_name, best_path = fuzzy[0]
+        os.startfile(str(best_path))
+        return f"Launched matched app '{best_name}' ({best_path.name})"
+
+    exe = shutil.which(cleaned)
+    if exe:
+        subprocess.Popen([exe], shell=False)
+        return f"Launched executable: {exe}"
+
+    raise FileNotFoundError(
+        f"Could not find installed app matching '{cleaned}'. Try app_list first."
+    )
+
+
+def register_windows_tools(registry: ToolRegistry, policy: PolicyEngine) -> None:
+    """Register sys_info, app_list, app_open, clipboard_read, clipboard_write."""
+
+    async def handle_sys_info(_args: dict[str, Any]) -> str:
+        base = format_system_stats()
+        procs: list[tuple[float, str]] = []
+        for p in psutil.process_iter(["name", "memory_info"]):
+            try:
+                mem_mb = p.info["memory_info"].rss / (1024 * 1024)
+                procs.append((mem_mb, str(p.info["name"])))
+            except Exception:
+                continue
+        top = sorted(procs, reverse=True)[:5]
+        top_lines = "\n".join(f"  - {name}: {mb:.0f} MB" for mb, name in top)
+        return f"{base}\nTop RAM processes:\n{top_lines}"
+
+    async def handle_app_list(args: dict[str, Any]) -> str:
+        flt = str(args.get("filter_text", "")).strip().lower()
+        apps = await asyncio.to_thread(discover_start_menu_apps)
+        names = sorted({*apps.keys(), *_COMMON_APPS.keys()})
+        if flt:
+            names = [n for n in names if flt in n]
+        if not names:
+            return f"No installed apps matching '{flt}'."
+        return "Installed / known apps:\n" + "\n".join(f"- {n}" for n in names[:60])
+
+    async def handle_app_open(args: dict[str, Any]) -> str:
+        target = str(args["target"]).strip()
+        if target.lower().startswith(("http://", "https://")):
+            err = policy.validate_external_url(target)
+            if err is not None:
+                raise ValueError(err)
+        return await asyncio.to_thread(_launch_app_sync, target)
+
+    async def handle_clip_read(_args: dict[str, Any]) -> str:
+        return await asyncio.to_thread(_clipboard_read_sync)
+
+    async def handle_clip_write(args: dict[str, Any]) -> str:
+        text = str(args["text"])
+        await asyncio.to_thread(_clipboard_write_sync, text)
+        return f"Copied {len(text)} characters to Windows clipboard."
+
+    def read_tier(_args: dict[str, Any]) -> PolicyDecision:
+        return PolicyDecision(
+            tier=ActionTier.TIER_0_READ,
+            allowed=True,
+            requires_approval=False,
+            reason="read-only OS inspection",
+        )
+
+    def workspace_tier(_args: dict[str, Any]) -> PolicyDecision:
+        return PolicyDecision(
+            tier=ActionTier.TIER_1_WORKSPACE_WRITE,
+            allowed=True,
+            requires_approval=False,
+            reason="non-destructive desktop action",
+        )
+
+    def app_open_cls(args: dict[str, Any]) -> PolicyDecision:
+        target = str(args.get("target", "")).strip()
+        low = target.lower()
+        if low.endswith((".ps1", ".bat", ".cmd", ".vbs", ".msi")):
+            return PolicyDecision(
+                tier=ActionTier.TIER_2_SYSTEM_MUTATE,
+                allowed=True,
+                requires_approval=True,
+                reason="launching script/installer requires confirmation",
+            )
+        return workspace_tier(args)
+
+    registry.register(
+        ToolSpec(
+            name="sys_info",
+            description="Get live CPU, RAM, disk, battery, and top memory processes.",
+            parameters={"type": "object", "properties": {}},
+            handler=handle_sys_info,
+            classifier=read_tier,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="app_list",
+            description="List installed Windows Start Menu and common applications.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "filter_text": {"type": "string", "description": "Optional substring filter."},
+                },
+            },
+            handler=handle_app_list,
+            classifier=read_tier,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="app_open",
+            description=(
+                "Launch a Windows app by name (Chrome, Notepad, VS Code, WhatsApp) "
+                "or open an https URL."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string", "description": "App name or URL to open."},
+                },
+                "required": ["target"],
+            },
+            handler=handle_app_open,
+            classifier=app_open_cls,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="clipboard_read",
+            description="Read the current text from the Windows clipboard.",
+            parameters={"type": "object", "properties": {}},
+            handler=handle_clip_read,
+            classifier=read_tier,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="clipboard_write",
+            description="Copy text onto the Windows clipboard.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string", "description": "Text to copy."},
+                },
+                "required": ["text"],
+            },
+            handler=handle_clip_write,
+            classifier=workspace_tier,
+        )
+    )

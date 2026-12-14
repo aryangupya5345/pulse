@@ -1,4 +1,4 @@
-"""Typer + Rich CLI channel for Pulse v0.1.0."""
+"""Typer + Rich CLI channel for Pulse v0.2.0 with tool trace & approval prompts."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import json
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Annotated
+from typing import Annotated, Any
 
 import httpx
 import psutil
@@ -24,6 +24,8 @@ from pulse.core.agent import PulseEngine
 from pulse.core.schemas import StreamEvent
 from pulse.core.tier0 import format_system_stats
 from pulse.models.providers import list_ollama_running, unload_ollama_models
+from pulse.security.audit import AuditLogger
+from pulse.security.policy import ActionTier
 from pulse.security.vault import KNOWN_VAULT_SLOTS, SecretVault
 
 app = typer.Typer(
@@ -49,6 +51,24 @@ async def _inprocess_engine(mode_override: RuntimeMode | None = None) -> AsyncIt
         yield engine
 
 
+async def _cli_approval_cb(
+    tool_name: str, reason: str, tier: ActionTier, args: dict[str, Any]
+) -> bool:
+    summary = json.dumps(args, ensure_ascii=False)
+    if len(summary) > 300:
+        summary = summary[:300] + "..."
+    console.print(
+        Panel(
+            f"[bold yellow]Tool:[/bold yellow] {tool_name} ({tier.value})\n"
+            f"[bold yellow]Reason:[/bold yellow] {reason}\n"
+            f"[bold yellow]Args:[/bold yellow] {summary}",
+            title="Approval Required",
+            border_style="yellow",
+        )
+    )
+    return await asyncio.to_thread(typer.confirm, "Allow this action?", False)
+
+
 def _format_badge(event: StreamEvent, meta_seen: StreamEvent | None = None) -> str:
     tier = event.tier or (meta_seen.tier if meta_seen else None)
     tier_label = tier.value if tier else "done"
@@ -70,6 +90,14 @@ def _render_stream_event(
     if ev.type == "token":
         console.print(ev.delta, end="", highlight=False, markup=False)
         return meta_seen, False
+    if ev.type == "tool_start":
+        args_str = json.dumps(ev.tool_args or {}, ensure_ascii=False)[:120]
+        console.print(f"\n[tool -> {ev.tool_name}({args_str})]", style="dim yellow", markup=False)
+        return meta_seen, False
+    if ev.type == "tool_result":
+        status_txt = "ok" if ev.tool_ok else "failed"
+        console.print(f"[tool <- {ev.tool_name}: {status_txt}]", style="dim green", markup=False)
+        return meta_seen, False
     if ev.type == "done":
         console.print()
         console.print(_format_badge(ev, meta_seen), style="dim cyan", markup=False)
@@ -84,9 +112,7 @@ async def _try_gateway_stream(
     text: str, session_id: str, mode: RuntimeMode | None
 ) -> bool:
     settings = load_settings()
-    host = settings.gateway.host
-    port = settings.gateway.port
-    ws_url = f"ws://{host}:{port}/v1/ws"
+    ws_url = f"ws://{settings.gateway.host}:{settings.gateway.port}/v1/ws"
     try:
         async with websockets.connect(ws_url, open_timeout=0.35) as ws:
             payload = {
@@ -100,6 +126,23 @@ async def _try_gateway_stream(
                 raw = await ws.recv()
                 raw_text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
                 ev = StreamEvent.model_validate_json(raw_text)
+                if ev.type == "approval_required":
+                    approved = await _cli_approval_cb(
+                        ev.tool_name or "unknown",
+                        ev.approval_reason or "confirmation required",
+                        ActionTier.TIER_2_SYSTEM_MUTATE,
+                        ev.tool_args or {},
+                    )
+                    await ws.send(
+                        json.dumps(
+                            {
+                                "type": "approval_response",
+                                "approval_id": ev.approval_id,
+                                "approved": approved,
+                            }
+                        )
+                    )
+                    continue
                 meta_seen, had_error = _render_stream_event(ev, meta_seen)
                 if ev.type == "done" or had_error:
                     return True
@@ -113,7 +156,13 @@ async def _run_ask(prompt_text: str, mode: RuntimeMode | None, session_id: str) 
 
     async with _inprocess_engine(mode) as engine:
         meta_seen: StreamEvent | None = None
-        async for ev in engine.stream_turn(prompt_text, session_id=session_id, mode=mode):
+        async for ev in engine.stream_turn(
+            prompt_text,
+            session_id=session_id,
+            channel="cli",
+            mode=mode,
+            approval_cb=_cli_approval_cb,
+        ):
             meta_seen, had_error = _render_stream_event(ev, meta_seen)
             if had_error:
                 raise typer.Exit(code=1)
@@ -128,7 +177,7 @@ def ask(
     ] = None,
     session: Annotated[str, typer.Option("--session", "-s", help="Session ID.")] = "cli",
 ) -> None:
-    """Ask Pulse a single question or run an instant local command."""
+    """Ask Pulse a single question or run an instant/tool-assisted task."""
     text = " ".join(prompt).strip()
     if not text:
         raise typer.BadParameter("Prompt cannot be empty.")
@@ -143,7 +192,8 @@ async def _run_chat_repl(initial_mode: RuntimeMode | None) -> None:
             Panel.fit(
                 f"[bold cyan]Pulse v{__version__}[/bold cyan] • "
                 f"mode=[yellow]{active_mode.value}[/yellow] • "
-                f"network=[green]{online_str}[/green]\n"
+                f"network=[green]{online_str}[/green] • "
+                f"tools=[cyan]{len(engine.tools.names())}[/cyan]\n"
                 "Type a prompt, `#local <msg>` for private offline mode, or `/help` for commands.",
                 title="Pulse Interactive Chat",
             )
@@ -180,7 +230,11 @@ async def _run_chat_repl(initial_mode: RuntimeMode | None) -> None:
 
             meta_seen: StreamEvent | None = None
             async for ev in engine.stream_turn(
-                user_input, session_id="repl", mode=active_mode
+                user_input,
+                session_id="repl",
+                channel="cli",
+                mode=active_mode,
+                approval_cb=_cli_approval_cb,
             ):
                 meta_seen, _ = _render_stream_event(ev, meta_seen)
 
@@ -249,7 +303,7 @@ def status() -> None:
                     data = resp.json()
                     gw_state = (
                         f"running v{data['version']} (online={data['is_online']}, "
-                        f"mode={data['default_mode']})"
+                        f"tools={data['tools_count']})"
                     )
             except Exception:
                 pass
@@ -259,6 +313,33 @@ def status() -> None:
             console.print(f"Ollama loaded RAM models: [yellow]{loaded_txt}[/yellow]")
 
     asyncio.run(_check())
+
+
+@app.command()
+def audit(limit: Annotated[int, typer.Option("--limit", "-n")] = 15) -> None:
+    """Inspect recent audited tool executions and security decisions."""
+    entries = AuditLogger().recent(limit=limit)
+    if not entries:
+        console.print("[dim]No audit records yet.[/dim]")
+        return
+    table = Table(title=f"Pulse Audit Log (latest {len(entries)})")
+    table.add_column("Time")
+    table.add_column("Tool", style="cyan")
+    table.add_column("Tier")
+    table.add_column("Decision")
+    table.add_column("OK")
+    table.add_column("Args")
+    for e in entries:
+        ok_txt = "[green]yes[/green]" if e.ok else "[red]no[/red]"
+        table.add_row(
+            e.timestamp[11:19],
+            e.tool_name,
+            e.tier,
+            e.decision,
+            ok_txt,
+            e.args_summary[:60],
+        )
+    console.print(table)
 
 
 @app.command()
@@ -322,6 +403,13 @@ def doctor() -> None:
         )
         table.add_row(f"API: {spec.name}", status_txt)
 
+    tavily_ok = vault.get_secret("tavily") is not None
+    search_txt = (
+        "[green]Tavily + DuckDuckGo ready[/green]"
+        if tavily_ok
+        else "[green]DuckDuckGo zero-key ready[/green]"
+    )
+    table.add_row("Web Search", search_txt)
     console.print(table)
 
 

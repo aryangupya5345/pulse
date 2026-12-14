@@ -2,6 +2,14 @@
 
 All notable changes to **Pulse** are documented in this file.
 
+## [0.2.0] - 2026-12-14
+
+### Added
+- Native multi-step tool calling across Gemini (`functionCall` + `thoughtSignature`), OpenAI-compatible APIs (`Groq`, `Cerebras`, `OpenRouter`), and local `Ollama`.
+- Live Web Search Waterfall (`Tavily` optional $\rightarrow$ `DuckDuckGo` zero-key fallback) and SSRF-safe `web_fetch` webpage reader (`trafilatura`).
+- Windows PC tool suite: filesystem read/search/write/move/Recycle-Bin trash (supporting TXT/code/PDF/DOCX), Start Menu app discovery & launcher, native clipboard, live `sys_info`, scoped PowerShell runner, and built-in Windows WinRT `screen_ocr`.
+- 4-tier `PolicyEngine` (`config/permissions.yaml`) with protected secret/system path blocks, shell safety rules, SSRF guard, interactive CLI/WebSocket approval gates, and dual SQLite + JSONL `AuditLogger` (`pulse audit`, `GET /v1/audit`).
+
 ## [0.1.0] - 2026-12-14
 
 ### Added

@@ -1,18 +1,26 @@
-"""Multi-API waterfall orchestrator with cooldown failover and local Ollama fallback."""
+"""Multi-API waterfall orchestrator with cooldown failover, tool forwarding, and Ollama fallback."""
 
 from __future__ import annotations
 
 import time
 from collections.abc import AsyncIterator
+from typing import Any
 
 import httpx
 
 from pulse.config import ProviderKind, ProvidersConfig, ProviderSpec, PulseSettings
 from pulse.core.network import NetworkMonitor
-from pulse.core.schemas import ChatMessage, ProviderHealth, RouteTier, StreamEvent
+from pulse.core.schemas import (
+    ChatMessage,
+    ProviderHealth,
+    RouteTier,
+    StreamEvent,
+    ToolCallRequest,
+)
 from pulse.models.cooldown import CooldownRegistry
 from pulse.models.providers import (
     AuthenticationError,
+    ModelChunk,
     ProviderError,
     ProviderUnavailableError,
     RateLimitError,
@@ -24,7 +32,7 @@ from pulse.security.vault import SecretVault
 
 
 class WaterfallExecutor:
-    """Executes model streaming across prioritized cloud keys with automatic failover."""
+    """Executes single-step model calls across prioritized cloud keys with failover."""
 
     def __init__(
         self,
@@ -95,9 +103,11 @@ class WaterfallExecutor:
         messages: list[ChatMessage],
         system_prompt: str,
         *,
+        gemini_tools: list[dict[str, Any]] | None = None,
+        openai_tools: list[dict[str, Any]] | None = None,
         allow_ollama_fallback: bool = True,
-    ) -> AsyncIterator[StreamEvent]:
-        """Stream from highest-priority cloud key, failing over on 429/timeout."""
+    ) -> AsyncIterator[tuple[StreamEvent | None, ToolCallRequest | None]]:
+        """Stream from highest-priority cloud key, yielding StreamEvents and ToolCallRequests."""
         t0 = time.perf_counter()
         cloud_timeout = httpx.Timeout(
             connect=self._settings.routing.cloud_connect_timeout_s,
@@ -116,33 +126,54 @@ class WaterfallExecutor:
                     continue
 
                 emitted_meta = False
+                used_model = spec.model
                 try:
-                    async for used_model, delta in self._stream_single_cloud(
-                        spec, secret, messages, system_prompt, cloud_timeout
+                    async for chunk in self._stream_single_cloud(
+                        spec,
+                        secret,
+                        messages,
+                        system_prompt,
+                        cloud_timeout,
+                        gemini_tools=gemini_tools,
+                        openai_tools=openai_tools,
                     ):
+                        used_model = chunk.model
                         if not emitted_meta:
                             emitted_meta = True
                             self._network.mark_online()
-                            yield StreamEvent(
+                            yield (
+                                StreamEvent(
+                                    type="meta",
+                                    tier=RouteTier.CLOUD_FLASH,
+                                    provider=spec.name,
+                                    model=used_model,
+                                ),
+                                None,
+                            )
+                        if chunk.text:
+                            yield StreamEvent(type="token", delta=chunk.text), None
+                        if chunk.tool_call is not None:
+                            yield None, chunk.tool_call
+
+                    if not emitted_meta:
+                        yield (
+                            StreamEvent(
                                 type="meta",
                                 tier=RouteTier.CLOUD_FLASH,
                                 provider=spec.name,
                                 model=used_model,
-                            )
-                        yield StreamEvent(type="token", delta=delta)
-
-                    if not emitted_meta:
-                        yield StreamEvent(
-                            type="meta",
+                            ),
+                            None,
+                        )
+                    yield (
+                        StreamEvent(
+                            type="done",
                             tier=RouteTier.CLOUD_FLASH,
                             provider=spec.name,
-                            model=spec.model,
-                        )
-                    yield StreamEvent(
-                        type="done",
-                        tier=RouteTier.CLOUD_FLASH,
-                        provider=spec.name,
-                        latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                            model=used_model,
+                            latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                        ),
+                        None,
                     )
                     return
                 except RateLimitError as exc:
@@ -150,30 +181,35 @@ class WaterfallExecutor:
                     self._cooldowns.mark_failed(spec.name, key_label, cooldown)
                     errors.append(f"{spec.name}({key_label}) rate-limited")
                     if emitted_meta:
-                        yield StreamEvent(type="error", error=str(exc))
+                        yield StreamEvent(type="error", error=str(exc)), None
                         return
                 except AuthenticationError as exc:
                     self._cooldowns.mark_failed(spec.name, key_label, 300.0)
                     errors.append(f"{spec.name}({key_label}) auth failed")
                     if emitted_meta:
-                        yield StreamEvent(type="error", error=str(exc))
+                        yield StreamEvent(type="error", error=str(exc)), None
                         return
                 except ProviderError as exc:
                     self._cooldowns.mark_failed(spec.name, key_label, 15.0)
                     errors.append(f"{spec.name}({key_label}) unavailable: {exc}")
                     if emitted_meta:
-                        yield StreamEvent(type="error", error=str(exc))
+                        yield StreamEvent(type="error", error=str(exc)), None
                         return
 
         if allow_ollama_fallback:
-            async for event in self.stream_local_ollama(messages, system_prompt, t0=t0):
-                yield event
+            async for item in self.stream_local_ollama(
+                messages, system_prompt, openai_tools=openai_tools, t0=t0
+            ):
+                yield item
             return
 
         detail = "; ".join(errors) if errors else "No cloud API keys configured."
-        yield StreamEvent(
-            type="error",
-            error=f"All cloud providers failed or unavailable ({detail}).",
+        yield (
+            StreamEvent(
+                type="error",
+                error=f"All cloud providers failed or unavailable ({detail}).",
+            ),
+            None,
         )
 
     async def stream_local_ollama(
@@ -181,8 +217,9 @@ class WaterfallExecutor:
         messages: list[ChatMessage],
         system_prompt: str,
         *,
+        openai_tools: list[dict[str, Any]] | None = None,
         t0: float | None = None,
-    ) -> AsyncIterator[StreamEvent]:
+    ) -> AsyncIterator[tuple[StreamEvent | None, ToolCallRequest | None]]:
         """Stream from on-demand local Ollama runtime."""
         start = t0 if t0 is not None else time.perf_counter()
         local_timeout = httpx.Timeout(
@@ -192,40 +229,55 @@ class WaterfallExecutor:
             pool=5.0,
         )
         emitted_meta = False
+        used_model = self._settings.ollama.default_model
         try:
-            async for used_model, delta in stream_ollama(
+            async for chunk in stream_ollama(
                 self._client,
                 self._settings.ollama,
                 messages,
                 system_prompt,
                 local_timeout,
+                openai_tools=openai_tools,
             ):
+                used_model = chunk.model
                 if not emitted_meta:
                     emitted_meta = True
-                    yield StreamEvent(
+                    yield (
+                        StreamEvent(
+                            type="meta",
+                            tier=RouteTier.LOCAL_OLLAMA,
+                            provider="ollama",
+                            model=used_model,
+                        ),
+                        None,
+                    )
+                if chunk.text:
+                    yield StreamEvent(type="token", delta=chunk.text), None
+                if chunk.tool_call is not None:
+                    yield None, chunk.tool_call
+
+            if not emitted_meta:
+                yield (
+                    StreamEvent(
                         type="meta",
                         tier=RouteTier.LOCAL_OLLAMA,
                         provider="ollama",
                         model=used_model,
-                    )
-                yield StreamEvent(type="token", delta=delta)
-
-            if not emitted_meta:
-                yield StreamEvent(
-                    type="meta",
+                    ),
+                    None,
+                )
+            yield (
+                StreamEvent(
+                    type="done",
                     tier=RouteTier.LOCAL_OLLAMA,
                     provider="ollama",
-                    model=self._settings.ollama.default_model,
-                )
-            yield StreamEvent(
-                type="done",
-                tier=RouteTier.LOCAL_OLLAMA,
-                provider="ollama",
-                model=self._settings.ollama.default_model,
-                latency_ms=round((time.perf_counter() - start) * 1000.0, 2),
+                    model=used_model,
+                    latency_ms=round((time.perf_counter() - start) * 1000.0, 2),
+                ),
+                None,
             )
         except ProviderUnavailableError as exc:
-            yield StreamEvent(type="error", error=str(exc))
+            yield StreamEvent(type="error", error=str(exc)), None
 
     def _stream_single_cloud(
         self,
@@ -234,7 +286,26 @@ class WaterfallExecutor:
         messages: list[ChatMessage],
         system_prompt: str,
         timeout: httpx.Timeout,
-    ) -> AsyncIterator[tuple[str, str]]:
+        *,
+        gemini_tools: list[dict[str, Any]] | None = None,
+        openai_tools: list[dict[str, Any]] | None = None,
+    ) -> AsyncIterator[ModelChunk]:
         if spec.kind == ProviderKind.GEMINI:
-            return stream_gemini(self._client, spec, api_key, messages, system_prompt, timeout)
-        return stream_openai_compat(self._client, spec, api_key, messages, system_prompt, timeout)
+            return stream_gemini(
+                self._client,
+                spec,
+                api_key,
+                messages,
+                system_prompt,
+                timeout,
+                gemini_tools=gemini_tools,
+            )
+        return stream_openai_compat(
+            self._client,
+            spec,
+            api_key,
+            messages,
+            system_prompt,
+            timeout,
+            openai_tools=openai_tools,
+        )

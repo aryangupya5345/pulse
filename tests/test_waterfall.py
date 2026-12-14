@@ -47,9 +47,10 @@ async def test_gemini_uses_header_not_query_param_and_streams(
         )
         events = [
             ev
-            async for ev in wf.stream_cloud_then_fallback(
+            async for ev, _tc in wf.stream_cloud_then_fallback(
                 [ChatMessage(role="user", content="hi")], "sys"
             )
+            if ev is not None
         ]
 
     assert seen_headers.get("x-goog-api-key") == "gemini-secret-1"
@@ -93,9 +94,10 @@ async def test_waterfall_rotates_to_groq_on_gemini_429_and_sets_cooldown(
         )
         events = [
             ev
-            async for ev in wf.stream_cloud_then_fallback(
+            async for ev, _tc in wf.stream_cloud_then_fallback(
                 [ChatMessage(role="user", content="hi")], "sys"
             )
+            if ev is not None
         ]
 
     assert cooldowns.is_cooling_down("gemini", "vault:gem-1") is False  # key_label is vault:gemini
@@ -138,9 +140,10 @@ async def test_waterfall_falls_back_to_ollama_when_all_cloud_fail(
         )
         events = [
             ev
-            async for ev in wf.stream_cloud_then_fallback(
+            async for ev, _tc in wf.stream_cloud_then_fallback(
                 [ChatMessage(role="user", content="hi")], "sys"
             )
+            if ev is not None
         ]
 
     assert "".join(e.delta for e in events if e.type == "token") == "Local Ollama"

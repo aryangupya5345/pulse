@@ -1,9 +1,10 @@
-"""PulseEngine coordinates routing, Tier 0 execution, waterfall streaming, and sessions."""
+"""PulseEngine: orchestrates hybrid routing, multi-step tool loop, approvals, and sessions."""
 
 from __future__ import annotations
 
 import time
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import httpx
 
@@ -16,17 +17,42 @@ from pulse.core.schemas import (
     ProviderHealth,
     RouteTier,
     StreamEvent,
+    ToolCallRequest,
 )
 from pulse.core.tier0 import Tier0Executor
 from pulse.models.cooldown import CooldownRegistry
 from pulse.models.providers import list_ollama_running, unload_ollama_models
 from pulse.models.waterfall import WaterfallExecutor
+from pulse.security.audit import AuditEntry, AuditLogger
+from pulse.security.policy import PolicyEngine, load_permissions
 from pulse.security.privacy import PrivacyGuard
 from pulse.security.vault import SecretVault
+from pulse.tools.filesystem import register_filesystem_tools
+from pulse.tools.ocr import register_ocr_tools
+from pulse.tools.registry import ApprovalCallback, ToolRegistry
+from pulse.tools.shell import register_shell_tools
+from pulse.tools.web_search import register_web_tools
+from pulse.tools.windows_os import register_windows_tools
+
+
+def build_default_registry(
+    http_client: httpx.AsyncClient,
+    vault: SecretVault,
+    policy: PolicyEngine,
+    audit: AuditLogger,
+) -> ToolRegistry:
+    """Create and populate the default v0.2.0 tool registry."""
+    registry = ToolRegistry(policy=policy, audit=audit)
+    register_web_tools(registry, http_client, vault, policy)
+    register_filesystem_tools(registry, policy)
+    register_windows_tools(registry, policy)
+    register_shell_tools(registry, policy)
+    register_ocr_tools(registry)
+    return registry
 
 
 class PulseEngine:
-    """Core runtime brain handling routing, streaming generation, and session state."""
+    """Core runtime brain handling routing, ReAct tool execution, and sessions."""
 
     def __init__(
         self,
@@ -36,7 +62,11 @@ class PulseEngine:
         vault: SecretVault | None = None,
         network: NetworkMonitor | None = None,
         cooldowns: CooldownRegistry | None = None,
+        policy: PolicyEngine | None = None,
+        audit: AuditLogger | None = None,
+        registry: ToolRegistry | None = None,
         system_prompt: str | None = None,
+        data_dir: Path | None = None,
     ) -> None:
         self.settings = settings
         self.providers_cfg = providers_cfg
@@ -47,6 +77,11 @@ class PulseEngine:
             probe_timeout_s=settings.routing.network_probe_timeout_s,
         )
         self.cooldowns = cooldowns or CooldownRegistry()
+        self.policy = policy or PolicyEngine(load_permissions())
+        self.audit = audit or AuditLogger(data_dir=data_dir)
+        self.tools = registry or build_default_registry(
+            self.http_client, self.vault, self.policy, self.audit
+        )
         self.system_prompt = system_prompt or load_persona()
         self.tier0 = Tier0Executor()
         self.privacy = PrivacyGuard(
@@ -76,6 +111,10 @@ class PulseEngine:
         """Return safe status summary for configured providers."""
         return self.waterfall.health_snapshot()
 
+    def recent_audit(self, limit: int = 20) -> list[AuditEntry]:
+        """Return recent tool audit entries."""
+        return self.audit.recent(limit=limit)
+
     async def unload_local_models(self) -> list[str]:
         """Unload any loaded Ollama models immediately to free system RAM."""
         return await unload_ollama_models(self.http_client, self.settings.ollama.base_url)
@@ -89,9 +128,13 @@ class PulseEngine:
         text: str,
         *,
         session_id: str = "default",
+        channel: str = "cli",
         mode: RuntimeMode | None = None,
+        approval_cb: ApprovalCallback | None = None,
+        enable_tools: bool = True,
     ) -> AsyncIterator[StreamEvent]:
-        """Route and stream one user turn as StreamEvent frames."""
+        """Route and execute a turn, looping over tool calls up to max_tool_steps."""
+        t_start = time.perf_counter()
         active_mode = mode or self.settings.routing.default_mode
         decision = self.router.decide(
             text,
@@ -101,7 +144,6 @@ class PulseEngine:
         )
 
         if decision.tier == RouteTier.TIER0_INSTANT:
-            t0 = time.perf_counter()
             cmd = decision.instant_command or "help"
             if cmd == "unload_local":
                 unloaded = await self.unload_local_models()
@@ -113,7 +155,7 @@ class PulseEngine:
             else:
                 reply = self.tier0.execute_sync(cmd)
 
-            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            elapsed_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
             yield StreamEvent(
                 type="meta",
                 tier=RouteTier.TIER0_INSTANT,
@@ -136,48 +178,134 @@ class PulseEngine:
 
         history = self._sessions.setdefault(session_id, [])
         user_msg = ChatMessage(role="user", content=decision.sanitized_text)
-        window = [*history, user_msg]
         max_msgs = self.settings.routing.max_history_turns * 2
-        if len(window) > max_msgs:
-            window = window[-max_msgs:]
+        window: list[ChatMessage] = [*history, user_msg][-max_msgs:]
 
-        if decision.tier == RouteTier.LOCAL_OLLAMA:
-            stream = self.waterfall.stream_local_ollama(window, self.system_prompt)
-        else:
-            allow_fallback = active_mode != RuntimeMode.CLOUD
-            stream = self.waterfall.stream_cloud_then_fallback(
-                window,
-                self.system_prompt,
-                allow_ollama_fallback=allow_fallback,
+        gemini_tools = self.tools.to_gemini_tools() if enable_tools else None
+        openai_tools = self.tools.to_openai_tools() if enable_tools else None
+        max_steps = self.policy.config.limits.max_tool_steps if enable_tools else 1
+
+        final_provider = "unknown"
+        final_model = "unknown"
+        final_tier: RouteTier = decision.tier
+        meta_emitted = False
+        final_assistant_chunks: list[str] = []
+
+        for _step in range(max_steps):
+            step_text: list[str] = []
+            step_calls: list[ToolCallRequest] = []
+
+            if decision.tier == RouteTier.LOCAL_OLLAMA:
+                stream = self.waterfall.stream_local_ollama(
+                    window, self.system_prompt, openai_tools=openai_tools
+                )
+            else:
+                stream = self.waterfall.stream_cloud_then_fallback(
+                    window,
+                    self.system_prompt,
+                    gemini_tools=gemini_tools,
+                    openai_tools=openai_tools,
+                    allow_ollama_fallback=active_mode != RuntimeMode.CLOUD,
+                )
+
+            had_error = False
+            async for ev, tool_call in stream:
+                if tool_call is not None:
+                    step_calls.append(tool_call)
+                    continue
+                if ev is None:
+                    continue
+                if ev.type == "meta":
+                    if ev.tier is not None:
+                        final_tier = ev.tier
+                    if ev.provider is not None:
+                        final_provider = ev.provider
+                    if ev.model is not None:
+                        final_model = ev.model
+                    if not meta_emitted:
+                        meta_emitted = True
+                        ev.routing_ms = round(decision.routing_ms, 2)
+                        ev.redactions_count = decision.redactions_count
+                        yield ev
+                elif ev.type == "token":
+                    step_text.append(ev.delta)
+                    yield ev
+                elif ev.type == "error":
+                    had_error = True
+                    yield ev
+                    break
+
+            if had_error:
+                return
+
+            joined = "".join(step_text).strip()
+            if not step_calls:
+                final_assistant_chunks.append(joined)
+                break
+
+            assistant_msg = ChatMessage(
+                role="assistant", content=joined, tool_calls=step_calls
             )
+            window.append(assistant_msg)
 
-        collected: list[str] = []
-        async for event in stream:
-            if event.type == "meta":
-                event.routing_ms = round(decision.routing_ms, 2)
-                event.redactions_count = decision.redactions_count
-            elif event.type == "token":
-                collected.append(event.delta)
-            elif event.type == "done":
-                event.routing_ms = round(decision.routing_ms, 2)
-                event.redactions_count = decision.redactions_count
-                assistant_text = "".join(collected).strip()
-                if assistant_text:
-                    history.append(user_msg)
-                    history.append(ChatMessage(role="assistant", content=assistant_text))
-                    if len(history) > max_msgs:
-                        del history[:-max_msgs]
-            yield event
+            for tc in step_calls:
+                yield StreamEvent(
+                    type="tool_start",
+                    tool_name=tc.name,
+                    tool_args=tc.arguments,
+                )
+                ok, output, _pol = await self.tools.execute(
+                    tc.name,
+                    tc.arguments,
+                    session_id=session_id,
+                    channel=channel,
+                    approval_cb=approval_cb,
+                )
+                yield StreamEvent(
+                    type="tool_result",
+                    tool_name=tc.name,
+                    tool_ok=ok,
+                    delta=output[:400],
+                )
+                window.append(
+                    ChatMessage(
+                        role="tool",
+                        name=tc.name,
+                        tool_call_id=tc.id,
+                        content=output,
+                    )
+                )
+
+        final_reply = "\n".join(c for c in final_assistant_chunks if c).strip()
+        if final_reply:
+            history.append(user_msg)
+            history.append(ChatMessage(role="assistant", content=final_reply))
+            if len(history) > max_msgs:
+                del history[:-max_msgs]
+
+        yield StreamEvent(
+            type="done",
+            tier=final_tier,
+            provider=final_provider,
+            model=final_model,
+            latency_ms=round((time.perf_counter() - t_start) * 1000.0, 2),
+            routing_ms=round(decision.routing_ms, 2),
+            redactions_count=decision.redactions_count,
+        )
 
     async def run_turn(
         self,
         text: str,
         *,
         session_id: str = "default",
+        channel: str = "http",
         mode: RuntimeMode | None = None,
+        approval_cb: ApprovalCallback | None = None,
+        enable_tools: bool = True,
     ) -> ChatResponse:
         """Execute one turn and return the complete aggregated ChatResponse."""
         chunks: list[str] = []
+        tools_used: list[str] = []
         tier = RouteTier.TIER0_INSTANT
         provider = "unknown"
         model = "unknown"
@@ -185,7 +313,14 @@ class PulseEngine:
         routing_ms = 0.0
         redactions = 0
 
-        async for event in self.stream_turn(text, session_id=session_id, mode=mode):
+        async for event in self.stream_turn(
+            text,
+            session_id=session_id,
+            channel=channel,
+            mode=mode,
+            approval_cb=approval_cb,
+            enable_tools=enable_tools,
+        ):
             if event.type == "meta":
                 if event.tier is not None:
                     tier = event.tier
@@ -196,6 +331,8 @@ class PulseEngine:
                 if event.routing_ms is not None:
                     routing_ms = event.routing_ms
                 redactions = event.redactions_count
+            elif event.type == "tool_start" and event.tool_name:
+                tools_used.append(event.tool_name)
             elif event.type == "token":
                 chunks.append(event.delta)
             elif event.type == "done":
@@ -221,4 +358,5 @@ class PulseEngine:
             latency_ms=latency_ms,
             routing_ms=routing_ms,
             redactions_count=redactions,
+            tools_used=tools_used,
         )

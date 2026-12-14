@@ -1,0 +1,53 @@
+# Pulse 4-Tier Permission & Sandbox Policy
+
+workspace_dirs:
+  - "~/Documents/PulseWorkspace"
+
+# Read-only or workspace paths are permitted; protected paths are ALWAYS blocked.
+blocked_path_patterns:
+  - ".ssh"
+  - ".gnupg"
+  - ".aws"
+  - "id_rsa"
+  - "id_ed25519"
+  - "credentials.json"
+  - "secrets.yaml"
+  - "Login Data"
+  - "Web Data"
+  - "Cookies"
+  - "\\Windows\\System32"
+  - "\\Windows\\SysWOW64"
+  - ".env"
+
+blocked_shell_patterns:
+  - "Remove-Item.*-Recurse.*-Force"
+  - "\\bformat\\b"
+  - "\\breg\\s+delete\\b"
+  - "\\bnet\\s+user\\b"
+  - "\\bSet-ExecutionPolicy\\b"
+  - "Invoke-Expression"
+  - "\\biex\\b"
+  - "DownloadString"
+  - "Stop-Computer"
+  - "Restart-Computer"
+
+readonly_shell_prefixes:
+  - "Get-Process"
+  - "Get-Service"
+  - "Get-ChildItem"
+  - "Get-Date"
+  - "Get-Location"
+  - "Test-Path"
+  - "ipconfig"
+  - "whoami"
+  - "hostname"
+  - "where.exe"
+  - "git status"
+  - "git log"
+  - "git diff"
+
+limits:
+  max_tool_steps: 8
+  shell_timeout_seconds: 20
+  max_output_chars: 12000
+  approval_timeout_seconds: 60
