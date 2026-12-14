@@ -283,6 +283,58 @@ def chat(
 
 
 @app.command()
+def voice(
+    hands_free: Annotated[
+        bool,
+        typer.Option(
+            "--hands-free",
+            "-h",
+            help="Stay listening continuously until you say 'bye'.",
+        ),
+    ] = False,
+    wake: Annotated[
+        bool,
+        typer.Option(
+            "--wake",
+            "-w",
+            help="Require 'Hey Pulse' or 'Pulse' wake phrase in hands-free mode.",
+        ),
+    ] = False,
+    mode: Annotated[
+        RuntimeMode | None,
+        typer.Option("--mode", "-m", help="Override routing mode (auto, local, cloud)."),
+    ] = None,
+) -> None:
+    """Talk to Pulse hands-free using Indian-accent optimized voice I/O."""
+    from pulse.channels.voice_channel import VoiceChannel
+
+    async def _run() -> None:
+        async with _inprocess_engine(mode) as engine:
+            vc = VoiceChannel(engine, console=console)
+            if hands_free:
+                await vc.run_hands_free(mode=mode, require_wake=wake)
+            else:
+                await vc.run_once(mode=mode, require_wake=False)
+
+    try:
+        asyncio.run(_run())
+    except KeyboardInterrupt:
+        console.print("\n[dim]Voice stopped.[/dim]")
+
+
+@app.command()
+def desktop() -> None:
+    """Launch Pulse System Tray + Global Hotkeys (Alt+Space bar, Ctrl+Shift+Space voice)."""
+    from pulse.channels.tray import PulseDesktopApp
+
+    console.print(
+        "[cyan]Pulse Desktop starting...[/cyan] "
+        "(Alt+Space = Command Bar, Ctrl+Shift+Space = Voice, Ctrl+Shift+X = Stop)"
+    )
+    PulseDesktopApp().run()
+
+
+@app.command()
 def serve(
     host: Annotated[str | None, typer.Option(help="Bind host (keep 127.0.0.1 for safety).")] = None,
     port: Annotated[int | None, typer.Option(help="Gateway port.")] = None,
@@ -419,6 +471,19 @@ def doctor() -> None:
         else "[green]DuckDuckGo zero-key ready[/green]"
     )
     table.add_row("Web Search", search_txt)
+    stt_ready = any(
+        vault.get_secret(s) is not None for s in ("deepgram", "sarvam", "groq", "gemini")
+    )
+    table.add_row(
+        "Voice STT",
+        "[green]Indian-accent cloud + offline ready[/green]"
+        if stt_ready
+        else "[yellow]Windows SAPI offline only (set gemini/groq/deepgram)[/yellow]",
+    )
+    table.add_row(
+        "Voice TTS",
+        f"[green]edge-tts ({settings.voice.tts_voice}) + SAPI fallback[/green]",
+    )
     console.print(table)
 
 

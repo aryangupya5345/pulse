@@ -2,6 +2,13 @@
 
 All notable changes to **Pulse** are documented in this file.
 
+## [0.3.0] - 2026-12-15
+
+### Added
+- **Indian-Accent Optimized Voice Pipeline:** Adaptive RMS VAD microphone recording, STT waterfall (`Deepgram en-IN` $\rightarrow$ `Sarvam saarika` $\rightarrow$ `Groq whisper-large-v3-turbo` $\rightarrow$ `Gemini` native inline audio $\rightarrow$ offline `faster-whisper`/Windows SAPI), and interruptible `edge-tts` (`en-IN-NeerjaExpressiveNeural`) + Windows SAPI playback with voice barge-in.
+- **Hands-Free Voice Channel (`pulse voice`):** Push-to-Talk or continuous `--hands-free` / `--wake` (`Hey Pulse`) mode with Indian English & Hinglish spoken `[yes/no]` confirmations.
+- **Floating Spotlight Overlay (`Alt+Space`) & System Tray (`pulse desktop`):** Lightweight Tkinter command bar with inline `[Approve]` / `[Deny]` buttons, mode cycler, voice button, `pystray` menu, and global hotkeys (`Alt+Space`, `Ctrl+Shift+Space`, `Ctrl+Shift+X`).
+
 ## [0.2.1] - 2026-12-15
 
 ### Changed

@@ -63,6 +63,38 @@ class OllamaConfig(BaseModel):
     load_on_startup: bool = False
 
 
+class VoiceConfig(BaseModel):
+    """Indian-accent optimized voice I/O configuration."""
+
+    sample_rate: int = 16000
+    silence_duration_ms: int = 850
+    max_record_seconds: float = 15.0
+    tts_voice: str = "en-IN-NeerjaExpressiveNeural"
+    tts_rate: str = "+8%"
+    barge_in: bool = True
+    wake_phrases: list[str] = Field(default_factory=lambda: ["hey pulse", "pulse"])
+    custom_vocab: list[str] = Field(
+        default_factory=lambda: [
+            "Pulse",
+            "Aryan",
+            "WhatsApp",
+            "YouTube",
+            "Chrome",
+            "VS Code",
+            "PowerShell",
+            "GitHub",
+        ]
+    )
+
+
+class DesktopConfig(BaseModel):
+    """Global desktop hotkeys for floating command bar and voice."""
+
+    overlay_hotkey: str = "<alt>+<space>"
+    voice_hotkey: str = "<ctrl>+<shift>+<space>"
+    stop_hotkey: str = "<ctrl>+<shift>+x"
+
+
 class PulseSettings(BaseModel):
     """Top-level Pulse application settings."""
 
@@ -70,6 +102,8 @@ class PulseSettings(BaseModel):
     routing: RoutingConfig = Field(default_factory=RoutingConfig)
     privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
     ollama: OllamaConfig = Field(default_factory=OllamaConfig)
+    voice: VoiceConfig = Field(default_factory=VoiceConfig)
+    desktop: DesktopConfig = Field(default_factory=DesktopConfig)
 
 
 class ProviderSpec(BaseModel):

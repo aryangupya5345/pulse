@@ -23,3 +23,29 @@ ollama:
   default_model: "qwen3:4b"
   keep_alive: "3m"                # On-demand only; auto-unloads after 3 min idle
   load_on_startup: false
+
+voice:
+  sample_rate: 16000
+  silence_duration_ms: 850
+  max_record_seconds: 15.0
+  tts_voice: "en-IN-NeerjaExpressiveNeural"
+  tts_rate: "+8%"
+  barge_in: true
+  wake_phrases:
+    - "hey pulse"
+    - "pulse"
+  custom_vocab:
+    - "Pulse"
+    - "Aryan"
+    - "WhatsApp"
+    - "YouTube"
+    - "Chrome"
+    - "Edge"
+    - "VS Code"
+    - "PowerShell"
+    - "GitHub"
+
+desktop:
+  overlay_hotkey: "<alt>+<space>"
+  voice_hotkey: "<ctrl>+<shift>+<space>"
+  stop_hotkey: "<ctrl>+<shift>+x"

@@ -1,12 +1,15 @@
 # Pulse
 
-**Pulse** is a flash-fast, local-first hybrid AI PC agent for Windows (`v0.2.0`).
+**Pulse** is a flash-fast, local-first hybrid AI PC agent for Windows (`v0.3.0`).
 
-It keeps a lightweight persistent gateway on your laptop, runs instant local OS actions in `<20 ms`, routes general/online prompts through a **multi-API Cloud Flash waterfall** (Gemini primary + Groq, Cerebras, OpenRouter failover) with **live web search & Windows PC tools**, and drops seamlessly to **on-demand local Ollama** when offline or tagged `#local`.
+It keeps a lightweight persistent gateway on your laptop, runs instant local OS actions in `<20 ms`, routes general/online prompts through a **multi-API Cloud Flash waterfall** (Gemini primary + Groq, Cerebras, OpenRouter failover) with **live web search, Windows PC tools, Indian-accent voice, and an `Alt+Space` floating overlay**, and drops seamlessly to **on-demand local Ollama** when offline or tagged `#local`.
 
 ---
 
-## v0.2.0 Features
+## v0.3.0 Features
+
+- **Indian-Accent Hands-Free Voice (`pulse voice`):** Adaptive silence detection + `Deepgram en-IN` / `Sarvam` / `Groq` / `Gemini` audio STT + `edge-tts` (`en-IN-NeerjaExpressiveNeural`) neural speech + spoken `[Yes/No]` confirmations + instant barge-in.
+- **Global Hotkey Overlay & Tray (`pulse desktop`):** Press `Alt+Space` anywhere for a `<50 ms` Spotlight bar, `Ctrl+Shift+Space` for voice, `Ctrl+Shift+X` to stop speaking, plus a System Tray icon.
 
 - **Zero-LLM Sub-10ms Hybrid Auto-Router:** Instant switching across Tier 0, Cloud Flash, and on-demand local Ollama.
 - **Live Web Search & Webpage Reader:** Zero-key DuckDuckGo search (+ optional Tavily) and SSRF-protected webpage extraction (`trafilatura`).
