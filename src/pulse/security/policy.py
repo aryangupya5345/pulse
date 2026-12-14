@@ -35,6 +35,7 @@ class PolicyLimits(BaseModel):
 class PermissionsConfig(BaseModel):
     """Loaded permissions.yaml schema."""
 
+    confirm_all_system_actions: bool = True
     workspace_dirs: list[str] = Field(default_factory=lambda: ["~/Documents/PulseWorkspace"])
     blocked_path_patterns: list[str] = Field(default_factory=list)
     blocked_shell_patterns: list[str] = Field(default_factory=list)
@@ -133,7 +134,7 @@ class PolicyEngine:
             return PolicyDecision(
                 tier=ActionTier.TIER_1_WORKSPACE_WRITE,
                 allowed=True,
-                requires_approval=False,
+                requires_approval=self.config.confirm_all_system_actions,
                 reason="write inside PulseWorkspace",
             )
 
@@ -172,7 +173,7 @@ class PolicyEngine:
             return PolicyDecision(
                 tier=ActionTier.TIER_0_READ,
                 allowed=True,
-                requires_approval=False,
+                requires_approval=self.config.confirm_all_system_actions,
                 reason="allowlisted read-only shell command",
             )
 
@@ -181,6 +182,15 @@ class PolicyEngine:
             allowed=True,
             requires_approval=True,
             reason="shell execution requires confirmation",
+        )
+
+    def classify_system_action(self, reason: str) -> PolicyDecision:
+        """Classify desktop actions like app_open or clipboard_write."""
+        return PolicyDecision(
+            tier=ActionTier.TIER_1_WORKSPACE_WRITE,
+            allowed=True,
+            requires_approval=self.config.confirm_all_system_actions,
+            reason=reason,
         )
 
     def validate_external_url(self, url: str) -> str | None:

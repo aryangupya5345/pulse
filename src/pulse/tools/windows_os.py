@@ -180,12 +180,7 @@ def register_windows_tools(registry: ToolRegistry, policy: PolicyEngine) -> None
         )
 
     def workspace_tier(_args: dict[str, Any]) -> PolicyDecision:
-        return PolicyDecision(
-            tier=ActionTier.TIER_1_WORKSPACE_WRITE,
-            allowed=True,
-            requires_approval=False,
-            reason="non-destructive desktop action",
-        )
+        return policy.classify_system_action("desktop system action")
 
     def app_open_cls(args: dict[str, Any]) -> PolicyDecision:
         target = str(args.get("target", "")).strip()

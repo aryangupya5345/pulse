@@ -2,6 +2,12 @@
 
 All notable changes to **Pulse** are documented in this file.
 
+## [0.2.1] - 2026-12-15
+
+### Changed
+- Updated default persona (`config/personas/default.md`) for Siri-style concise responses and ultra-short web search summaries.
+- Added `confirm_all_system_actions: true` in `config/permissions.yaml` so PowerShell, app launching, clipboard writes, and file writes/moves/deletions always prompt `[y/N]` confirmation.
+
 ## [0.2.0] - 2026-12-14
 
 ### Added

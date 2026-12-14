@@ -23,6 +23,7 @@ from pulse.tools.registry import ToolRegistry
 
 def test_policy_blocks_protected_paths_ssrf_and_dangerous_shell(tmp_path: Path) -> None:
     cfg = PermissionsConfig(
+        confirm_all_system_actions=False,
         workspace_dirs=[str(tmp_path / "PulseWorkspace")],
         blocked_path_patterns=[".ssh", ".env", "Login Data", "\\Windows\\System32"],
         blocked_shell_patterns=[r"Remove-Item.*-Recurse.*-Force", r"\bformat\b"],
@@ -62,9 +63,28 @@ def test_policy_blocks_protected_paths_ssrf_and_dangerous_shell(tmp_path: Path) 
     assert policy.validate_external_url("https://example.com/article") is None
 
 
+def test_confirm_all_system_actions_requires_approval_everywhere(tmp_path: Path) -> None:
+    policy = PolicyEngine(
+        PermissionsConfig(
+            confirm_all_system_actions=True,
+            workspace_dirs=[str(tmp_path / "PulseWorkspace")],
+            readonly_shell_prefixes=["Get-Date"],
+        )
+    )
+    assert policy.classify_path_action(
+        tmp_path / "PulseWorkspace" / "note.txt", write=True
+    ).requires_approval is True
+    assert policy.classify_shell("Get-Date").requires_approval is True
+    assert policy.classify_system_action("app_open").requires_approval is True
+    assert policy.classify_path_action(
+        tmp_path / "PulseWorkspace" / "note.txt", write=False
+    ).requires_approval is False
+
+
 @pytest.mark.asyncio
 async def test_registry_enforces_approval_and_writes_audit(tmp_path: Path) -> None:
     cfg = PermissionsConfig(
+        confirm_all_system_actions=False,
         workspace_dirs=[str(tmp_path / "ws")],
         blocked_path_patterns=[".env"],
     )
@@ -138,7 +158,9 @@ async def test_gemini_multi_step_tool_loop_and_ws_approval(
             return httpx.Response(200, text=sse2)
         return httpx.Response(404)
 
-    policy = PolicyEngine(PermissionsConfig(workspace_dirs=[str(ws_dir)]))
+    policy = PolicyEngine(
+        PermissionsConfig(confirm_all_system_actions=False, workspace_dirs=[str(ws_dir)])
+    )
     audit = AuditLogger(data_dir=tmp_path / "data")
     reg = ToolRegistry(policy=policy, audit=audit)
     register_filesystem_tools(reg, policy)

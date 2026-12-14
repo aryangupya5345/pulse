@@ -1,5 +1,7 @@
 # Pulse 4-Tier Permission & Sandbox Policy
 
+confirm_all_system_actions: true
+
 workspace_dirs:
   - "~/Documents/PulseWorkspace"
 
