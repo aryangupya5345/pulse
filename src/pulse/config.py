@@ -95,6 +95,13 @@ class DesktopConfig(BaseModel):
     stop_hotkey: str = "<ctrl>+<shift>+x"
 
 
+class TelegramConfig(BaseModel):
+    """Remote Telegram bot polling & strict user allowlist."""
+
+    allowed_user_ids: list[int] = Field(default_factory=list)
+    poll_timeout_seconds: int = 25
+
+
 class PulseSettings(BaseModel):
     """Top-level Pulse application settings."""
 
@@ -104,6 +111,7 @@ class PulseSettings(BaseModel):
     ollama: OllamaConfig = Field(default_factory=OllamaConfig)
     voice: VoiceConfig = Field(default_factory=VoiceConfig)
     desktop: DesktopConfig = Field(default_factory=DesktopConfig)
+    telegram: TelegramConfig = Field(default_factory=TelegramConfig)
 
 
 class ProviderSpec(BaseModel):

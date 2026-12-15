@@ -335,6 +335,70 @@ def desktop() -> None:
 
 
 @app.command()
+def telegram() -> None:
+    """Start outbound long-polling Telegram bot for mobile remote control."""
+    import os
+
+    from pulse.channels.telegram_channel import TelegramBotChannel
+
+    vault = SecretVault()
+    token = vault.get_secret("telegram") or os.getenv("TELEGRAM_BOT_TOKEN")
+    if not token:
+        console.print(
+            "[red]Telegram token not set.[/red] Run: [cyan]pulse vault set telegram[/cyan]"
+        )
+        raise typer.Exit(code=1)
+
+    async def _run() -> None:
+        async with _inprocess_engine() as engine:
+            bot = TelegramBotChannel(engine=engine, token=token)
+            await bot.run_polling()
+
+    try:
+        asyncio.run(_run())
+    except KeyboardInterrupt:
+        console.print("\n[dim]Telegram bot stopped.[/dim]")
+
+
+@app.command("telegram-allow")
+def telegram_allow(
+    user_id: Annotated[int, typer.Argument(help="Numeric Telegram user ID.")],
+) -> None:
+    """Allow a numeric Telegram user ID to control Pulse remotely."""
+    import yaml
+
+    settings_path = find_project_root() / "config" / "settings.yaml"
+    raw = yaml.safe_load(settings_path.read_text(encoding="utf-8")) or {}
+    tg = raw.setdefault("telegram", {})
+    ids = [int(x) for x in tg.get("allowed_user_ids", [])]
+    if user_id not in ids:
+        ids.append(user_id)
+    tg["allowed_user_ids"] = ids
+    settings_path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8")
+    console.print(f"[green]Authorized Telegram user ID {user_id}.[/green]")
+
+
+@app.command("install-startup")
+def install_startup() -> None:
+    """Register Pulse Desktop (Tray + Alt+Space Overlay) to start quietly on Windows login."""
+    from pulse.channels.startup import install_windows_startup
+
+    cmd = install_windows_startup()
+    console.print(f"[green]Registered Windows login startup:[/green] {cmd}")
+
+
+@app.command("uninstall-startup")
+def uninstall_startup() -> None:
+    """Remove Pulse Desktop from Windows login startup."""
+    from pulse.channels.startup import uninstall_windows_startup
+
+    if uninstall_windows_startup():
+        console.print("[green]Removed PulseDesktop from Windows startup.[/green]")
+    else:
+        console.print("[yellow]PulseDesktop startup entry was not registered.[/yellow]")
+
+
+@app.command()
 def serve(
     host: Annotated[str | None, typer.Option(help="Bind host (keep 127.0.0.1 for safety).")] = None,
     port: Annotated[int | None, typer.Option(help="Gateway port.")] = None,

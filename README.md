@@ -1,55 +1,45 @@
-# Pulse
+# Pulse (`v1.0.0`)
 
-**Pulse** is a flash-fast, local-first hybrid AI PC agent for Windows (`v0.3.0`).
+**Pulse** is a flash-fast, local-first hybrid AI PC assistant for Windows (`v1.0.0`).
 
-It keeps a lightweight persistent gateway on your laptop, runs instant local OS actions in `<20 ms`, routes general/online prompts through a **multi-API Cloud Flash waterfall** (Gemini primary + Groq, Cerebras, OpenRouter failover) with **live web search, Windows PC tools, Indian-accent voice, and an `Alt+Space` floating overlay**, and drops seamlessly to **on-demand local Ollama** when offline or tagged `#local`.
+It pairs a lightweight background runtime (`<120 MB` idle) with a **zero-LLM sub-10ms hybrid router**:
+* **Tier 0 Instant (`<20 ms`):** Local clock, CPU/RAM/battery/disk stats, RAM unload, shortcuts.
+* **Cloud Flash Waterfall:** `Gemini` (primary, `thinkingBudget: 0` for instant TTFT) $\rightarrow$ `Groq` $\rightarrow$ `Cerebras` $\rightarrow$ `OpenRouter` with automatic `429` cooldown rotation + multi-key support.
+* **On-Demand Local Ollama (`keep_alive: 3m`):** Stays unloaded (`0 GB` RAM) until offline or tagged `#local`.
 
 ---
 
-## v0.3.0 Features
+## Channels & Capabilities (`v1.0.0`)
 
-- **Indian-Accent Hands-Free Voice (`pulse voice`):** Adaptive silence detection + `Deepgram en-IN` / `Sarvam` / `Groq` / `Gemini` audio STT + `edge-tts` (`en-IN-NeerjaExpressiveNeural`) neural speech + spoken `[Yes/No]` confirmations + instant barge-in.
-- **Global Hotkey Overlay & Tray (`pulse desktop`):** Press `Alt+Space` anywhere for a `<50 ms` Spotlight bar, `Ctrl+Shift+Space` for voice, `Ctrl+Shift+X` to stop speaking, plus a System Tray icon.
-
-- **Zero-LLM Sub-10ms Hybrid Auto-Router:** Instant switching across Tier 0, Cloud Flash, and on-demand local Ollama.
-- **Live Web Search & Webpage Reader:** Zero-key DuckDuckGo search (+ optional Tavily) and SSRF-protected webpage extraction (`trafilatura`).
-- **Windows PC Tools:** File search/list/read (TXT/Code/PDF/DOCX)/write/move/Recycle-Bin trash, Start Menu app launcher, clipboard read/write, live system stats, scoped PowerShell runner, and zero-extra-RAM Windows OCR (`screen_ocr`).
-- **4-Tier Permission Gate & Audit Ledger:** Auto-runs safe reads and workspace writes; prompts `[Approve]/[Deny]` over CLI or WebSocket for mutating/system actions; hard-blocks protected paths (`.ssh`, `.env`, `System32`); logs every action to SQLite + `audit.jsonl` (`pulse audit`).
-- **Multi-API Waterfall + Vault:** Automatic `429` cooldown rotation (`Gemini` $\rightarrow$ `Groq` $\rightarrow$ `Cerebras` $\rightarrow$ `OpenRouter` $\rightarrow$ `Ollama`) with keys stored safely in Windows Credential Manager.
+1. **CLI & Streaming REPL (`pulse ask`, `pulse chat`):** Siri-style ultra-short responses by default, full details on request.
+2. **Indian-Accent Hands-Free Voice (`pulse voice`):** Adaptive silence VAD + `Deepgram en-IN` / `Sarvam` / `Groq` / `Gemini` audio STT + `edge-tts en-IN` neural voice + spoken `[Yes/No]` confirmations + barge-in.
+3. **Spotlight Overlay & System Tray (`pulse desktop`):** `Alt+Space` floating command bar, `Ctrl+Shift+Space` voice trigger, `Ctrl+Shift+X` stop speaking, inline `[Approve]/[Deny]`, and tray `"Unload Local Ollama RAM"`.
+4. **Full PC, Browser & Blind-Vault Automation:**
+   * Live Web Search (`Tavily` optional $\rightarrow$ `DuckDuckGo` zero-key) & SSRF-safe `web_fetch`.
+   * Filesystem tools (`TXT/Code/PDF/DOCX`, Recycle Bin trash), Start Menu app launcher, clipboard, scoped PowerShell, built-in Windows OCR (`0 MB` extra AI RAM).
+   * Windows UI Automation (`ui_inspect`, `ui_click`, `ui_type`, `ui_hotkey`).
+   * Dedicated Playwright Chrome/Edge profile (`browser_navigate`, `snapshot`, `click`, `type`, `browser_fill_login` with anti-phishing domain check & local Windows Credential Manager vault).
+   * Safe Draft $\rightarrow$ Confirm $\rightarrow$ Send messaging (`WhatsApp` & `Telegram`).
+5. **Episodic Memory, Selective File RAG & Skills (`pulse memory`, `pulse index`, `pulse skills`):** SQLite FTS5 memory, SHA-256 incremental document indexing, and hot-reloadable `skills/*/SKILL.md` playbooks.
+6. **Telegram Remote Control (`pulse telegram`):** Outbound long-polling with strict numeric user allowlist (`pulse telegram-allow <id>`) and inline `[Approve]/[Deny]` buttons.
+7. **Windows Login Startup (`pulse install-startup`):** Quiet `pythonw.exe` background launch via HKCU Run registry.
 
 ---
 
 ## Quick Start
 
 ```powershell
-# 1. Store your Gemini API key securely (input is masked)
-uv run pulse vault set gemini
+cd C:\Users\aryan\pulse
 
-# 2. Verify environment, Ollama, and configured providers
-uv run pulse doctor
+# 1. Save your Gemini key securely (masked prompt -> Windows Credential Manager)
+.\.venv\Scripts\pulse.exe vault set gemini
 
-# 3. Ask one question or start interactive chat
-uv run pulse ask "check system status"
-uv run pulse ask "explain how vulkan accelerates iGPUs"
-uv run pulse chat
+# 2. Check environment, keys, and Ollama
+.\.venv\Scripts\pulse.exe doctor
 
-# 4. (Optional) Keep the localhost daemon warm in the background
-uv run pulse serve
+# 3. Try CLI, Voice, or Desktop Overlay (Alt+Space)
+.\.venv\Scripts\pulse.exe ask "what time is it"
+.\.venv\Scripts\pulse.exe chat
+.\.venv\Scripts\pulse.exe voice --hands-free
+.\.venv\Scripts\pulse.exe desktop
 ```
-
-Add additional providers anytime (`groq`, `cerebras`, `openrouter`, or extra keys like `gemini_2`):
-
-```powershell
-uv run pulse vault set groq
-```
-
----
-
-## Roadmap
-
-- **`v0.1.0` (Current):** Core Gateway, Hybrid Router, Multi-API Waterfall, On-Demand Ollama, Vault, Streaming CLI
-- **`v0.2.0`:** Live DuckDuckGo/Search Waterfall, Webpage Reader, Windows File/App/PowerShell Tools, 4-Tier Permission Gate & Audit Log
-- **`v0.3.0`:** Indian-Accent Optimized Hands-Free Voice (`Hey Pulse` + STT/TTS + Barge-In) + `Alt+Space` Hotkey Bar + System Tray
-- **`v0.4.0`:** Full Windows UI Automation, Playwright Browser Control, Blind-Vault Login Autofill & Safe Messaging
-- **`v0.5.0`:** Episodic SQLite FTS5 Memory, Selective Local File RAG & Hot-Reloadable Markdown Skills
-- **`v1.0.0`:** Telegram Mobile Remote Control, Startup Packaging & End-to-End Safety Evals

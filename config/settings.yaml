@@ -49,3 +49,7 @@ desktop:
   overlay_hotkey: "<alt>+<space>"
   voice_hotkey: "<ctrl>+<shift>+<space>"
   stop_hotkey: "<ctrl>+<shift>+x"
+
+telegram:
+  allowed_user_ids: []            # Add numeric Telegram user IDs via `pulse telegram-allow <id>`
+  poll_timeout_seconds: 25

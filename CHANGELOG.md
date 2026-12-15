@@ -2,6 +2,13 @@
 
 All notable changes to **Pulse** are documented in this file.
 
+## [1.0.0] - 2026-12-15
+
+### Added
+- **Telegram Mobile Remote Control (`src/pulse/channels/telegram_channel.py`):** Outbound long-polling bot with strict numeric `allowed_user_ids` allowlist (`pulse telegram-allow <id>`) and inline `[Approve]/[Deny]` buttons.
+- **Windows Login Startup (`src/pulse/channels/startup.py`, `tray_entry.py`):** Zero-UAC HKCU Run registration launching `PulseDesktopApp` quietly via `pythonw.exe` (`pulse install-startup`, `pulse uninstall-startup`).
+- **Safety, Latency & Prompt-Injection Eval Suite (`tests/evals/test_v1_evals.py`):** Verifies sub-15ms routing latency, prompt-injection & phishing defense, and Telegram remote authorization.
+
 ## [0.5.0] - 2026-12-15
 
 ### Added
