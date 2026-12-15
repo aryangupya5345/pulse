@@ -377,6 +377,65 @@ def status() -> None:
 
 
 @app.command()
+def index(
+    folder: Annotated[str, typer.Argument(help="Folder path to index into Pulse local RAG.")],
+) -> None:
+    """Incrementally index a local folder for offline document search."""
+    from pulse.memory.rag import LocalRagIndex
+
+    stats = LocalRagIndex().index_folder(folder)
+    console.print(
+        f"[green]Indexed {stats.root}:[/green] {stats.indexed_files} updated, "
+        f"{stats.skipped_unchanged} unchanged, {stats.blocked_files} blocked, "
+        f"{stats.total_chunks} total chunks."
+    )
+
+
+@app.command()
+def memory(
+    query: Annotated[str, typer.Argument(help="Optional search query.")] = "",
+) -> None:
+    """Inspect remembered facts or search past conversations."""
+    from pulse.memory.store import MemoryStore
+
+    store = MemoryStore()
+    facts = store.recall_facts(query, limit=12)
+    if facts:
+        table = Table(title="Pulse Remembered Facts")
+        table.add_column("Key", style="cyan")
+        table.add_column("Value")
+        table.add_column("Category")
+        for f in facts:
+            table.add_row(f.key, f.value, f.category)
+        console.print(table)
+    else:
+        console.print("[dim]No remembered facts matching query.[/dim]")
+
+    if query:
+        hits = store.search_history(query, limit=5)
+        for sid, role, txt in hits:
+            console.print(f"[dim][{sid}/{role}][/dim] {txt[:180]}")
+
+
+@app.command()
+def skills() -> None:
+    """List hot-reloadable SKILL.md playbooks discovered in skills/."""
+    from pulse.memory.skills import SkillsLoader
+
+    items = SkillsLoader().list_skills()
+    if not items:
+        console.print("[dim]No skills found.[/dim]")
+        return
+    table = Table(title="Pulse Skills")
+    table.add_column("Skill", style="cyan")
+    table.add_column("Triggers")
+    table.add_column("Description")
+    for s in items:
+        table.add_row(s.name, ", ".join(s.triggers), s.description)
+    console.print(table)
+
+
+@app.command()
 def audit(limit: Annotated[int, typer.Option("--limit", "-n")] = 15) -> None:
     """Inspect recent audited tool executions and security decisions."""
     entries = AuditLogger().recent(limit=limit)

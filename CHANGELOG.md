@@ -2,6 +2,13 @@
 
 All notable changes to **Pulse** are documented in this file.
 
+## [0.5.0] - 2026-12-15
+
+### Added
+- **Episodic Memory (`src/pulse/memory/store.py`):** Persistent SQLite + FTS5 conversation history across sessions and explicit long-term facts (`memory_remember`, `memory_recall`, `pulse memory`).
+- **Selective Local File RAG (`src/pulse/memory/rag.py`):** Incremental SHA-256 deduplicated indexing (`.txt`, `.md`, `.py`, `.pdf`, `.docx`, `.json`, `.yaml`) with SQLite FTS5 BM25 search (`rag_index`, `rag_search`, `pulse index`).
+- **Hot-Reloadable Markdown Skills (`src/pulse/memory/skills.py`):** Trigger-matched `skills/*/SKILL.md` playbooks including `morning_brief`, `downloads_organizer`, and `yt_studio_bridge` (`pulse skills`).
+
 ## [0.4.0] - 2026-12-15
 
 ### Added

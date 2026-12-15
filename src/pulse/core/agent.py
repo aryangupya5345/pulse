@@ -9,7 +9,13 @@ from pathlib import Path
 
 import httpx
 
-from pulse.config import ProvidersConfig, PulseSettings, RuntimeMode, load_persona
+from pulse.config import (
+    ProvidersConfig,
+    PulseSettings,
+    RuntimeMode,
+    find_project_root,
+    load_persona,
+)
 from pulse.core.network import NetworkMonitor
 from pulse.core.router import HybridRouter
 from pulse.core.schemas import (
@@ -21,6 +27,9 @@ from pulse.core.schemas import (
     ToolCallRequest,
 )
 from pulse.core.tier0 import Tier0Executor
+from pulse.memory.rag import LocalRagIndex
+from pulse.memory.skills import SkillDoc, SkillsLoader
+from pulse.memory.store import MemoryStore
 from pulse.models.cooldown import CooldownRegistry
 from pulse.models.providers import list_ollama_running, unload_ollama_models
 from pulse.models.waterfall import WaterfallExecutor
@@ -30,6 +39,7 @@ from pulse.security.privacy import PrivacyGuard
 from pulse.security.vault import SecretVault
 from pulse.tools.browser import register_browser_tools
 from pulse.tools.filesystem import register_filesystem_tools
+from pulse.tools.memory_tools import register_memory_tools
 from pulse.tools.messaging import register_messaging_tools
 from pulse.tools.ocr import register_ocr_tools
 from pulse.tools.registry import ApprovalCallback, ToolRegistry
@@ -44,8 +54,10 @@ def build_default_registry(
     vault: SecretVault,
     policy: PolicyEngine,
     audit: AuditLogger,
+    memory: MemoryStore,
+    rag: LocalRagIndex,
 ) -> ToolRegistry:
-    """Create and populate the default v0.4.0 tool registry."""
+    """Create and populate the default v0.5.0 tool registry."""
     registry = ToolRegistry(policy=policy, audit=audit)
     register_web_tools(registry, http_client, vault, policy)
     register_filesystem_tools(registry, policy)
@@ -55,6 +67,7 @@ def build_default_registry(
     register_ui_tools(registry, policy)
     register_browser_tools(registry, policy, vault)
     register_messaging_tools(registry, http_client, vault)
+    register_memory_tools(registry, memory, rag, policy)
     return registry
 
 
@@ -65,7 +78,8 @@ _TOOL_HINT_RE = re.compile(
     r"app|apps|run|execute|powershell|cmd|terminal|shell|clipboard|copy|paste|screen|ocr|"
     r"screenshot|cpu|ram|disk|battery|memory|process|processes|notepad|chrome|edge|vscode|"
     r"whatsapp|telegram|spotify|click|type|press|hotkey|window|tab|login|sign in|signin|"
-    r"password|autofill|fill|send|message|msg|2025|2026|2027)\b"
+    r"password|autofill|fill|send|message|msg|remember|recall|forget|index|rag|docs|notes|"
+    r"downloads|brief|yt|youtube|studio|2025|2026|2027)\b"
     r"|https?://|~/|[a-z]:\\|\.(?:txt|md|py|pdf|docx|json|csv)\b)"
 )
 
@@ -88,6 +102,9 @@ class PulseEngine:
         policy: PolicyEngine | None = None,
         audit: AuditLogger | None = None,
         registry: ToolRegistry | None = None,
+        memory: MemoryStore | None = None,
+        rag: LocalRagIndex | None = None,
+        skills: SkillsLoader | None = None,
         system_prompt: str | None = None,
         data_dir: Path | None = None,
     ) -> None:
@@ -101,9 +118,19 @@ class PulseEngine:
         )
         self.cooldowns = cooldowns or CooldownRegistry()
         self.policy = policy or PolicyEngine(load_permissions())
-        self.audit = audit or AuditLogger(data_dir=data_dir)
+        base_data = data_dir or (find_project_root() / "data")
+        db_path = base_data / "pulse.db"
+        self.audit = audit or AuditLogger(data_dir=base_data)
+        self.memory = memory or MemoryStore(db_path=db_path)
+        self.rag = rag or LocalRagIndex(db_path=self.memory.db_path, policy=self.policy)
+        self.skills = skills or SkillsLoader()
         self.tools = registry or build_default_registry(
-            self.http_client, self.vault, self.policy, self.audit
+            self.http_client,
+            self.vault,
+            self.policy,
+            self.audit,
+            self.memory,
+            self.rag,
         )
         self.system_prompt = system_prompt or load_persona()
         self.tier0 = Tier0Executor()
@@ -199,12 +226,17 @@ class PulseEngine:
             )
             return
 
-        history = self._sessions.setdefault(session_id, [])
-        user_msg = ChatMessage(role="user", content=decision.sanitized_text)
         max_msgs = self.settings.routing.max_history_turns * 2
+        if session_id not in self._sessions:
+            self._sessions[session_id] = self.memory.load_recent(session_id, limit=max_msgs)
+        history = self._sessions[session_id]
+        user_msg = ChatMessage(role="user", content=decision.sanitized_text)
         window: list[ChatMessage] = [*history, user_msg][-max_msgs:]
 
-        use_tools = enable_tools and _needs_tools(decision.sanitized_text)
+        matched_skills = self.skills.match_for_query(decision.sanitized_text)
+        turn_system_prompt = self._build_turn_prompt(matched_skills)
+
+        use_tools = enable_tools and (bool(matched_skills) or _needs_tools(decision.sanitized_text))
         gemini_tools = self.tools.to_gemini_tools() if use_tools else None
         openai_tools = self.tools.to_openai_tools() if use_tools else None
         max_steps = self.policy.config.limits.max_tool_steps if use_tools else 1
@@ -221,12 +253,12 @@ class PulseEngine:
 
             if decision.tier == RouteTier.LOCAL_OLLAMA:
                 stream = self.waterfall.stream_local_ollama(
-                    window, self.system_prompt, openai_tools=openai_tools
+                    window, turn_system_prompt, openai_tools=openai_tools
                 )
             else:
                 stream = self.waterfall.stream_cloud_then_fallback(
                     window,
-                    self.system_prompt,
+                    turn_system_prompt,
                     gemini_tools=gemini_tools,
                     openai_tools=openai_tools,
                     allow_ollama_fallback=active_mode != RuntimeMode.CLOUD,
@@ -306,6 +338,7 @@ class PulseEngine:
             history.append(ChatMessage(role="assistant", content=final_reply))
             if len(history) > max_msgs:
                 del history[:-max_msgs]
+            self.memory.append_turn(session_id, channel, decision.sanitized_text, final_reply)
 
         yield StreamEvent(
             type="done",
@@ -384,3 +417,13 @@ class PulseEngine:
             redactions_count=redactions,
             tools_used=tools_used,
         )
+
+    def _build_turn_prompt(self, matched_skills: list[SkillDoc]) -> str:
+        sections = [self.system_prompt]
+        facts = self.memory.recall_facts("", limit=4)
+        if facts:
+            fact_lines = "\n".join(f"- {f.key}: {f.value}" for f in facts)
+            sections.append(f"Remembered User Facts:\n{fact_lines}")
+        for skill in matched_skills:
+            sections.append(f"Active Skill ({skill.name}):\n{skill.body}")
+        return "\n\n".join(sections)
