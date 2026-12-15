@@ -526,3 +526,42 @@ def vault_delete(slot: Annotated[str, typer.Argument(help="Slot name to delete."
         console.print(f"[green]Deleted '{slot}' from vault.[/green]")
     else:
         console.print(f"[yellow]No key found for '{slot}'.[/yellow]")
+
+
+@vault_app.command("add-login")
+def vault_add_login(
+    site: Annotated[str, typer.Argument(help="Website/app domain (e.g., github.com).")],
+    username: Annotated[str, typer.Option("--user", "-u", prompt=True)] = "",
+) -> None:
+    """Save a website/app login for blind-vault autofill (password stays invisible to AI)."""
+    password = typer.prompt(f"Password for {site} ({username})", hide_input=True)
+    vault = SecretVault()
+    vault.set_login(site, username, password)
+    console.print(f"[green]Saved encrypted login for '{site}' ({username}).[/green]")
+
+
+@vault_app.command("list-logins")
+def vault_list_logins() -> None:
+    """List saved login sites & usernames (never displays passwords)."""
+    vault = SecretVault()
+    logins = vault.list_logins()
+    if not logins:
+        console.print("[yellow]No logins saved yet.[/yellow]")
+        console.print("Add one with: [cyan]pulse vault add-login github.com[/cyan]")
+        return
+    table = Table(title="Pulse Blind-Fill Logins")
+    table.add_column("Site", style="cyan")
+    table.add_column("Username")
+    for site, user in logins.items():
+        table.add_row(site, user)
+    console.print(table)
+
+
+@vault_app.command("delete-login")
+def vault_delete_login(site: Annotated[str, typer.Argument(help="Site to remove.")]) -> None:
+    """Delete saved site credentials from Windows Credential Manager."""
+    vault = SecretVault()
+    if vault.delete_login(site):
+        console.print(f"[green]Deleted login for '{site}'.[/green]")
+    else:
+        console.print(f"[yellow]No saved login found for '{site}'.[/yellow]")

@@ -28,10 +28,13 @@ from pulse.security.audit import AuditEntry, AuditLogger
 from pulse.security.policy import PolicyEngine, load_permissions
 from pulse.security.privacy import PrivacyGuard
 from pulse.security.vault import SecretVault
+from pulse.tools.browser import register_browser_tools
 from pulse.tools.filesystem import register_filesystem_tools
+from pulse.tools.messaging import register_messaging_tools
 from pulse.tools.ocr import register_ocr_tools
 from pulse.tools.registry import ApprovalCallback, ToolRegistry
 from pulse.tools.shell import register_shell_tools
+from pulse.tools.ui_automation import register_ui_tools
 from pulse.tools.web_search import register_web_tools
 from pulse.tools.windows_os import register_windows_tools
 
@@ -42,23 +45,28 @@ def build_default_registry(
     policy: PolicyEngine,
     audit: AuditLogger,
 ) -> ToolRegistry:
-    """Create and populate the default v0.2.0 tool registry."""
+    """Create and populate the default v0.4.0 tool registry."""
     registry = ToolRegistry(policy=policy, audit=audit)
     register_web_tools(registry, http_client, vault, policy)
     register_filesystem_tools(registry, policy)
     register_windows_tools(registry, policy)
     register_shell_tools(registry, policy)
     register_ocr_tools(registry)
+    register_ui_tools(registry, policy)
+    register_browser_tools(registry, policy, vault)
+    register_messaging_tools(registry, http_client, vault)
     return registry
 
 
 _TOOL_HINT_RE = re.compile(
-    r"(?i)(?:\b(?:search|web|google|fetch|browse|url|link|news|latest|today|current|weather|"
-    r"price|stock|score|who is|file|files|folder|directory|path|read|write|save|create|"
-    r"edit|move|rename|delete|remove|trash|open|launch|start|app|apps|run|execute|"
-    r"powershell|cmd|terminal|shell|clipboard|copy|paste|screen|ocr|screenshot|"
-    r"cpu|ram|disk|battery|memory|process|processes|notepad|chrome|edge|vscode|"
-    r"whatsapp|spotify|2025|2026|2027)\b|https?://|~/|[a-z]:\\|\.(?:txt|md|py|pdf|docx|json|csv)\b)"
+    r"(?i)(?:\b(?:search|web|google|fetch|browse|browser|website|site|page|url|link|news|"
+    r"latest|today|current|weather|price|stock|score|who is|file|files|folder|directory|"
+    r"path|read|write|save|create|edit|move|rename|delete|remove|trash|open|launch|start|"
+    r"app|apps|run|execute|powershell|cmd|terminal|shell|clipboard|copy|paste|screen|ocr|"
+    r"screenshot|cpu|ram|disk|battery|memory|process|processes|notepad|chrome|edge|vscode|"
+    r"whatsapp|telegram|spotify|click|type|press|hotkey|window|tab|login|sign in|signin|"
+    r"password|autofill|fill|send|message|msg|2025|2026|2027)\b"
+    r"|https?://|~/|[a-z]:\\|\.(?:txt|md|py|pdf|docx|json|csv)\b)"
 )
 
 

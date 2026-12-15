@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pulse-agent"
-version = "0.3.0"
+version = "0.4.0"
 description = "Flash-fast local-first hybrid AI PC agent with multi-API waterfall routing and on-demand local Ollama fallback."
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
@@ -37,6 +37,9 @@ dependencies = [
     "pystray>=0.19.5",
     "pillow>=11.0.0",
     "pynput>=1.7.7",
+    "playwright>=1.49.0",
+    "uiautomation>=2.0.20",
+    "pyautogui>=0.9.54",
 ]
 
 [project.optional-dependencies]
@@ -67,11 +70,14 @@ explicit_package_bases = true
 module = [
     "send2trash",
     "pystray",
-    "pystray.*",
     "pynput",
     "pynput.*",
     "sounddevice",
     "miniaudio",
+    "uiautomation",
+    "pyautogui",
+    "playwright",
+    "playwright.*",
 ]
 ignore_missing_imports = true
 

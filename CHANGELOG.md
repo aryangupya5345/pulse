@@ -2,6 +2,14 @@
 
 All notable changes to **Pulse** are documented in this file.
 
+## [0.4.0] - 2026-12-15
+
+### Added
+- **Desktop UI Automation (`src/pulse/tools/ui_automation.py`):** `ui_inspect`, `ui_click`, `ui_type`, and `ui_hotkey` via Windows UI Automation (`uiautomation`) and `pyautogui`.
+- **Dedicated Browser Agent (`src/pulse/tools/browser.py`):** Playwright automation using an isolated persistent Chrome/Edge profile (`data/browser_profile/`) with numbered interactive DOM snapshots.
+- **Blind-Vault Login Autofill (`pulse vault add-login`):** Encrypted Windows Credential Manager logins with anti-phishing domain check and mandatory confirmation; passwords never reach any LLM or log.
+- **Safe Messaging (`src/pulse/tools/messaging.py`):** Draft $\rightarrow$ Confirm $\rightarrow$ Send for WhatsApp Desktop and Telegram.
+
 ## [0.3.0] - 2026-12-15
 
 ### Added

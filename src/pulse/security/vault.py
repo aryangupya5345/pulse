@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Protocol
@@ -71,9 +72,13 @@ class SecretVault:
         self,
         backend: KeyringBackend | None = None,
         dotenv_path: Path | None = None,
+        login_index_path: Path | None = None,
     ) -> None:
         self._backend: KeyringBackend = backend if backend is not None else keyring
         self._dotenv_path = dotenv_path
+        self._login_index_path = login_index_path or (
+            find_project_root() / "data" / "vault_logins.json"
+        )
 
     def set_secret(self, name: str, value: str) -> None:
         """Store a non-empty secret in the OS credential vault."""
@@ -142,3 +147,61 @@ class SecretVault:
             add_candidate(f"dotenv:{env_name}", dotenv_vals.get(env_name))
 
         return resolved
+
+    def _normalize_site(self, site: str) -> str:
+        return site.strip().lower().removeprefix("https://").removeprefix("http://").split("/")[0]
+
+    def _load_login_index(self) -> list[str]:
+        if not self._login_index_path.exists():
+            return []
+        try:
+            data = json.loads(self._login_index_path.read_text(encoding="utf-8"))
+            return [str(s) for s in data] if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    def _save_login_index(self, sites: list[str]) -> None:
+        self._login_index_path.parent.mkdir(parents=True, exist_ok=True)
+        self._login_index_path.write_text(
+            json.dumps(sorted(set(sites)), indent=2), encoding="utf-8"
+        )
+
+    def set_login(self, site: str, username: str, password: str) -> None:
+        """Store site username + password encrypted in OS Credential Manager."""
+        norm = self._normalize_site(site)
+        if not norm or not username.strip() or not password:
+            raise ValueError("Site, username, and password must all be non-empty.")
+        payload = json.dumps({"username": username.strip(), "password": password})
+        self.set_secret(f"login:{norm}", payload)
+        sites = self._load_login_index()
+        sites.append(norm)
+        self._save_login_index(sites)
+
+    def get_login(self, site: str) -> tuple[str, str] | None:
+        """Retrieve (username, password) strictly inside local Python memory."""
+        norm = self._normalize_site(site)
+        raw = self.get_secret(f"login:{norm}")
+        if raw is None:
+            return None
+        try:
+            data = json.loads(raw)
+            return str(data["username"]), str(data["password"])
+        except Exception:
+            return None
+
+    def delete_login(self, site: str) -> bool:
+        """Remove saved site login from Windows Credential Manager and index."""
+        norm = self._normalize_site(site)
+        removed = self.delete_secret(f"login:{norm}")
+        sites = [s for s in self._load_login_index() if s != norm]
+        self._save_login_index(sites)
+        return removed
+
+    def list_logins(self) -> dict[str, str]:
+        """List saved site logins with usernames only (never exposes passwords)."""
+        out: dict[str, str] = {}
+        for site in self._load_login_index():
+            creds = self.get_login(site)
+            if creds is not None:
+                out[site] = creds[0]
+        return out
