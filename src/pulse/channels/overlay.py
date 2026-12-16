@@ -14,7 +14,7 @@ from pulse.config import RuntimeMode
 from pulse.core.agent import PulseEngine
 from pulse.core.schemas import StreamEvent
 from pulse.security.policy import ActionTier
-from pulse.voice.audio import play_chime, record_utterance_vad
+from pulse.voice.audio import play_chime, record_utterance_vad_detailed
 from pulse.voice.stt import IndianAccentSTT
 from pulse.voice.tts import IndianAccentTTS, pop_complete_sentences
 
@@ -227,15 +227,23 @@ class PulseOverlayWindow:
         self._tts.stop()
         self._ui_queue.put(("status", "Listening (speak now)..."))
         await asyncio.to_thread(play_chime, 880.0, 0.07)
-        wav = await record_utterance_vad(
+        rec = await record_utterance_vad_detailed(
+            device=self._engine.settings.voice.input_device,
             sample_rate=self._engine.settings.voice.sample_rate,
+            min_rms_threshold=self._engine.settings.voice.vad_min_rms,
             silence_duration_ms=self._engine.settings.voice.silence_duration_ms,
             max_record_s=self._engine.settings.voice.max_record_seconds,
             no_speech_timeout_s=7.0,
         )
-        if not wav:
-            self._ui_queue.put(("status", "No speech detected."))
+        if not rec.wav_bytes:
+            msg = (
+                "Mic muted/flat (check F4 mute or Windows mic)."
+                if rec.peak_rms <= 0.00005
+                else f"No speech above threshold (peak={rec.peak_rms:.4f})."
+            )
+            self._ui_queue.put(("status", msg))
             return
+        wav = rec.wav_bytes
         self._ui_queue.put(("status", "Transcribing..."))
         try:
             res = await self._stt.transcribe(wav)

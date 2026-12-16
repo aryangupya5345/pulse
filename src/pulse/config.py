@@ -66,7 +66,9 @@ class OllamaConfig(BaseModel):
 class VoiceConfig(BaseModel):
     """Indian-accent optimized voice I/O configuration."""
 
+    input_device: int | str | None = None
     sample_rate: int = 16000
+    vad_min_rms: float = 0.0025
     silence_duration_ms: int = 600
     max_record_seconds: float = 15.0
     active_followup_seconds: float = 12.0

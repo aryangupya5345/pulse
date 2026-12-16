@@ -322,14 +322,44 @@ def voice(
         console.print("\n[dim]Voice stopped.[/dim]")
 
 
+@app.command("audio-devices")
+def audio_devices() -> None:
+    """List Windows audio input/output devices with IDs and sample rates."""
+    import sounddevice as sd
+
+    table = Table(title="Pulse Audio Devices")
+    table.add_column("ID", style="cyan")
+    table.add_column("Name")
+    table.add_column("In")
+    table.add_column("Out")
+    table.add_column("Rate")
+    default_in, default_out = sd.default.device
+    for idx, dev in enumerate(sd.query_devices()):
+        marker = ""
+        if idx == default_in:
+            marker += " [green](default in)[/green]"
+        if idx == default_out:
+            marker += " [cyan](default out)[/cyan]"
+        table.add_row(
+            str(idx),
+            f"{dev['name']}{marker}",
+            str(dev["max_input_channels"]),
+            str(dev["max_output_channels"]),
+            str(int(dev["default_samplerate"])),
+        )
+    console.print(table)
+
+
 @app.command("audio-test")
 def audio_test(
     speak: Annotated[bool, typer.Option(help="Also test Indian-accent STT & TTS live.")] = True,
+    device: Annotated[int | None, typer.Option("--device", "-d", help="Input device ID.")] = None,
+    seconds: Annotated[float, typer.Option("--seconds", "-s", help="Capture duration.")] = 4.0,
 ) -> None:
-    """Check mic pickup RMS, speaker playback (edge-tts en-IN), and optional live STT."""
+    """Record a 4s live mic level bar, diagnose muted mic, and test Indian-accent STT/TTS."""
     import sounddevice as sd
 
-    from pulse.voice.audio import compute_rms, play_chime, record_utterance_vad
+    from pulse.voice.audio import play_chime, record_fixed_window_sync
     from pulse.voice.stt import IndianAccentSTT
     from pulse.voice.tts import IndianAccentTTS
 
@@ -338,23 +368,33 @@ def audio_test(
 
     async def _test() -> None:
         async with _inprocess_engine() as engine:
+            dev = device if device is not None else engine.settings.voice.input_device
             tts = IndianAccentTTS(engine.settings.voice)
-            await tts.speak("Pulse voice check ready. Please speak a short sentence.")
-            console.print("[cyan]Listening for up to 5 seconds...[/cyan]")
-            wav = await record_utterance_vad(
-                sample_rate=engine.settings.voice.sample_rate,
-                silence_duration_ms=engine.settings.voice.silence_duration_ms,
-                max_record_s=6.0,
-                no_speech_timeout_s=5.0,
-            )
-            if not wav:
-                console.print("[yellow]No speech detected on default mic.[/yellow]")
-                return
-            import numpy as np
+            await tts.speak("Pulse audio check. Speak for four seconds now.", allow_barge_in=False)
+            console.print("[cyan]Recording live mic levels...[/cyan]")
 
-            pcm = np.frombuffer(wav[44:], dtype=np.int16)
-            rms = compute_rms(pcm)
-            console.print(f"[green]Mic captured {len(pcm)} samples (RMS={rms:.3f})[/green]")
+            def show_level(rms: float) -> None:
+                bars = min(20, int(rms * 400))
+                console.print(f"\rMic [{'|' * bars}{' ' * (20 - bars)}] {rms:.5f}", end="")
+
+            wav, peak, dev_rate = await asyncio.to_thread(
+                record_fixed_window_sync,
+                seconds,
+                device=dev,
+                target_rate=engine.settings.voice.sample_rate,
+                on_level=show_level,
+            )
+            console.print(
+                f"\n[green]Done[/green] (dev_rate={dev_rate}Hz, peak_rms={peak:.5f})"
+            )
+            if peak <= 0.00005:
+                console.print(
+                    "[bold red]Mic signal is completely flat![/bold red] "
+                    "Check your Lenovo F4 mic-mute key, Windows Sound -> Input volume, "
+                    "or try another ID from `pulse audio-devices`."
+                )
+                return
+
             if speak:
                 stt = IndianAccentSTT(
                     http_client=engine.http_client,
@@ -366,7 +406,8 @@ def audio_test(
                 console.print(
                     f"Heard ([cyan]{res.provider}[/cyan], {res.latency_ms:.0f}ms): {res.text}"
                 )
-                await tts.speak(f"I heard: {res.text}")
+                if res.text:
+                    await tts.speak(f"I heard: {res.text}", allow_barge_in=False)
 
     asyncio.run(_test())
 

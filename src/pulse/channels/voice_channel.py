@@ -14,7 +14,7 @@ from pulse.config import RuntimeMode
 from pulse.core.agent import PulseEngine
 from pulse.core.schemas import StreamEvent
 from pulse.security.policy import ActionTier
-from pulse.voice.audio import play_chime, record_utterance_vad
+from pulse.voice.audio import play_chime, record_utterance_vad, record_utterance_vad_detailed
 from pulse.voice.stt import IndianAccentSTT
 from pulse.voice.tts import IndianAccentTTS, pop_complete_sentences
 from pulse.voice.wake import wait_for_local_wake_phrase
@@ -131,7 +131,9 @@ class VoiceChannel:
         await self.tts.speak(prompt, allow_barge_in=False)
         await asyncio.to_thread(play_chime, 720.0, 0.06)
         wav = await record_utterance_vad(
+            device=self.engine.settings.voice.input_device,
             sample_rate=self.engine.settings.voice.sample_rate,
+            min_rms_threshold=self.engine.settings.voice.vad_min_rms,
             silence_duration_ms=550,
             max_record_s=4.5,
             no_speech_timeout_s=5.0,
@@ -234,14 +236,22 @@ class VoiceChannel:
             await asyncio.to_thread(play_chime, 880.0, 0.06)
         self.console.print("[cyan]Listening...[/cyan]")
 
-        wav = await record_utterance_vad(
+        rec = await record_utterance_vad_detailed(
+            device=self.engine.settings.voice.input_device,
             sample_rate=self.engine.settings.voice.sample_rate,
+            min_rms_threshold=self.engine.settings.voice.vad_min_rms,
             silence_duration_ms=self.engine.settings.voice.silence_duration_ms,
             max_record_s=self.engine.settings.voice.max_record_seconds,
             no_speech_timeout_s=no_speech_timeout_s,
         )
-        if not wav:
+        if not rec.wav_bytes:
+            if rec.peak_rms <= 0.00005:
+                self.console.print(
+                    "[yellow]Mic signal is flat (RMS<=0.00005). Check Lenovo F4 mic-mute key, "
+                    "Windows input volume, or try `pulse audio-devices`.[/yellow]"
+                )
             return False, False
+        wav = rec.wav_bytes
 
         stt_res = await self.stt.transcribe(wav)
         spoken = stt_res.text.strip()

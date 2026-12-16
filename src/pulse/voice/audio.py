@@ -8,9 +8,21 @@ import math
 import threading
 import time
 import wave
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+
+
+@dataclass(slots=True)
+class RecordingResult:
+    """Outcome of a VAD microphone capture attempt with diagnostics."""
+
+    wav_bytes: bytes | None
+    peak_rms: float
+    noise_floor: float
+    device_rate: int
 
 
 def encode_wav_bytes(samples_int16: np.ndarray[Any, Any], sample_rate: int = 16000) -> bytes:
@@ -37,7 +49,7 @@ def compute_rms(samples: np.ndarray[Any, Any]) -> float:
 def resample_pcm16(
     pcm_int16: np.ndarray[Any, Any], src_rate: int, dst_rate: int
 ) -> np.ndarray[Any, Any]:
-    """Resample 1-D int16 mono PCM cleanly when output hardware rejects src_rate."""
+    """Resample 1-D int16 mono PCM cleanly when hardware sample rate differs."""
     if src_rate == dst_rate or pcm_int16.size == 0:
         return pcm_int16
     ratio = dst_rate / float(src_rate)
@@ -47,6 +59,25 @@ def resample_pcm16(
     interpolated = np.interp(x_new, x_old, pcm_int16.astype(np.float32))
     out: np.ndarray[Any, Any] = np.clip(np.round(interpolated), -32768, 32767).astype(np.int16)
     return out
+
+
+def resolve_input_rate(device: int | str | None = None, preferred_rate: int = 16000) -> int:
+    """Return preferred_rate if supported by input device, else device default rate."""
+    try:
+        import sounddevice as sd
+
+        try:
+            sd.check_input_settings(
+                device=device, samplerate=preferred_rate, channels=1, dtype="int16"
+            )
+            return preferred_rate
+        except Exception:
+            dev_info = sd.query_devices(device=device, kind="input")
+            if isinstance(dev_info, dict) and "default_samplerate" in dev_info:
+                return int(float(dev_info["default_samplerate"]))
+    except Exception:
+        pass
+    return preferred_rate
 
 
 def resolve_output_rate(preferred_rate: int = 24000) -> int:
@@ -115,6 +146,7 @@ class AudioPlayer:
         *,
         enable_barge_in: bool = False,
         barge_in_threshold: float = 0.065,
+        input_device: int | str | None = None,
     ) -> bool:
         """Play int16 mono PCM; returns True if interrupted by user barge-in or stop()."""
         import sounddevice as sd
@@ -129,7 +161,7 @@ class AudioPlayer:
         if enable_barge_in:
             watcher_thread = threading.Thread(
                 target=self._watch_mic_barge_in,
-                args=(watcher_stop, barge_in_threshold),
+                args=(watcher_stop, barge_in_threshold, input_device),
                 daemon=True,
             )
             watcher_thread.start()
@@ -154,26 +186,35 @@ class AudioPlayer:
                     watcher_thread.join(timeout=0.3)
                 self._is_playing = False
 
-    def _watch_mic_barge_in(self, stop_watch: threading.Event, threshold: float) -> None:
+    def _watch_mic_barge_in(
+        self,
+        stop_watch: threading.Event,
+        threshold: float,
+        input_device: int | str | None = None,
+    ) -> None:
         """Listen quietly for sustained human speech (~200ms) above speaker bleed."""
         try:
             import sounddevice as sd
 
-            block_size = 800  # 50ms at 16kHz
+            in_rate = resolve_input_rate(input_device, 16000)
+            block_size = int(in_rate * 0.05)
             loud_streak = 0
-            # Grace period avoids catching speaker start transient
             time.sleep(0.25)
             if stop_watch.is_set():
                 return
             with sd.InputStream(
-                samplerate=16000, channels=1, dtype="int16", blocksize=block_size
+                device=input_device,
+                samplerate=in_rate,
+                channels=1,
+                dtype="int16",
+                blocksize=block_size,
             ) as mic:
                 while not stop_watch.is_set() and not self._stop_flag.is_set():
                     chunk, _ = mic.read(block_size)
                     rms = compute_rms(chunk[:, 0])
                     if rms >= threshold:
                         loud_streak += 1
-                        if loud_streak >= 4:  # >= 200ms sustained speech
+                        if loud_streak >= 4:
                             self._barge_in_triggered.set()
                             self.stop()
                             return
@@ -183,20 +224,23 @@ class AudioPlayer:
             return
 
 
-def record_utterance_vad_sync(
+def record_utterance_vad_detailed_sync(
     *,
+    device: int | str | None = None,
     sample_rate: int = 16000,
+    min_rms_threshold: float = 0.0025,
     silence_duration_ms: int = 600,
     max_record_s: float = 15.0,
     no_speech_timeout_s: float = 6.0,
     stop_event: threading.Event | None = None,
-) -> bytes | None:
-    """Record a single spoken utterance using adaptive RMS voice activity detection."""
+) -> RecordingResult:
+    """Record speech with adaptive RMS VAD and device-rate resampling + diagnostics."""
     import sounddevice as sd
 
+    in_rate = resolve_input_rate(device, sample_rate)
     block_ms = 50
-    block_size = int(sample_rate * block_ms / 1000)
-    pre_roll_blocks = 6  # 300ms pre-roll preserves initial consonants
+    block_size = int(in_rate * block_ms / 1000)
+    pre_roll_blocks = 6
     silence_blocks_needed = max(4, int(silence_duration_ms / block_ms))
 
     ring_pre: list[np.ndarray[Any, Any]] = []
@@ -204,10 +248,12 @@ def record_utterance_vad_sync(
     noise_samples: list[float] = []
     speech_started = False
     silent_blocks = 0
+    peak_rms = 0.0
+    noise_floor = 0.0
     t_start = time.monotonic()
 
     with sd.InputStream(
-        samplerate=sample_rate, channels=1, dtype="int16", blocksize=block_size
+        device=device, samplerate=in_rate, channels=1, dtype="int16", blocksize=block_size
     ) as stream:
         while True:
             if stop_event is not None and stop_event.is_set():
@@ -216,11 +262,17 @@ def record_utterance_vad_sync(
             if elapsed >= max_record_s:
                 break
             if not speech_started and elapsed >= no_speech_timeout_s:
-                return None
+                return RecordingResult(
+                    wav_bytes=None,
+                    peak_rms=peak_rms,
+                    noise_floor=noise_floor,
+                    device_rate=in_rate,
+                )
 
             chunk, _overflow = stream.read(block_size)
             mono = chunk[:, 0].copy()
             rms = compute_rms(mono)
+            peak_rms = max(peak_rms, rms)
 
             if len(noise_samples) < 3:
                 noise_samples.append(rms)
@@ -228,7 +280,7 @@ def record_utterance_vad_sync(
                 continue
 
             noise_floor = sum(noise_samples) / len(noise_samples)
-            threshold = max(0.011, noise_floor * 2.6)
+            threshold = max(min_rms_threshold, min(noise_floor * 2.6, 0.04))
 
             if not speech_started:
                 ring_pre.append(mono)
@@ -252,27 +304,99 @@ def record_utterance_vad_sync(
                     silent_blocks = 0
 
     if not captured:
-        return None
+        return RecordingResult(
+            wav_bytes=None, peak_rms=peak_rms, noise_floor=noise_floor, device_rate=in_rate
+        )
     full = np.concatenate(captured)
-    if len(full) < int(sample_rate * 0.25):
-        return None
-    return encode_wav_bytes(full, sample_rate=sample_rate)
+    if in_rate != sample_rate:
+        full = resample_pcm16(full, in_rate, sample_rate)
+    if len(full) < int(sample_rate * 0.22):
+        return RecordingResult(
+            wav_bytes=None, peak_rms=peak_rms, noise_floor=noise_floor, device_rate=in_rate
+        )
+    return RecordingResult(
+        wav_bytes=encode_wav_bytes(full, sample_rate=sample_rate),
+        peak_rms=peak_rms,
+        noise_floor=noise_floor,
+        device_rate=in_rate,
+    )
 
 
-async def record_utterance_vad(
+def record_fixed_window_sync(
+    duration_s: float = 4.0,
     *,
+    device: int | str | None = None,
+    target_rate: int = 16000,
+    on_level: Callable[[float], None] | None = None,
+) -> tuple[bytes, float, int]:
+    """Record duration_s unconditionally for mic diagnostics: (wav, peak_rms, dev_rate)."""
+    import sounddevice as sd
+
+    in_rate = resolve_input_rate(device, target_rate)
+    block_size = int(in_rate * 0.1)
+    steps = max(1, round(duration_s / 0.1))
+    frames: list[np.ndarray[Any, Any]] = []
+    peak = 0.0
+
+    with sd.InputStream(
+        device=device, samplerate=in_rate, channels=1, dtype="int16", blocksize=block_size
+    ) as stream:
+        for _ in range(steps):
+            chunk, _ = stream.read(block_size)
+            mono = chunk[:, 0].copy()
+            frames.append(mono)
+            rms = compute_rms(mono)
+            peak = max(peak, rms)
+            if on_level is not None:
+                on_level(rms)
+
+    full = np.concatenate(frames)
+    if in_rate != target_rate:
+        full = resample_pcm16(full, in_rate, target_rate)
+    return encode_wav_bytes(full, sample_rate=target_rate), peak, in_rate
+
+
+async def record_utterance_vad_detailed(
+    *,
+    device: int | str | None = None,
     sample_rate: int = 16000,
+    min_rms_threshold: float = 0.0025,
     silence_duration_ms: int = 600,
     max_record_s: float = 15.0,
     no_speech_timeout_s: float = 6.0,
     stop_event: threading.Event | None = None,
-) -> bytes | None:
-    """Async wrapper around record_utterance_vad_sync."""
+) -> RecordingResult:
+    """Async wrapper returning RecordingResult with peak RMS diagnostics."""
     return await asyncio.to_thread(
-        record_utterance_vad_sync,
+        record_utterance_vad_detailed_sync,
+        device=device,
         sample_rate=sample_rate,
+        min_rms_threshold=min_rms_threshold,
         silence_duration_ms=silence_duration_ms,
         max_record_s=max_record_s,
         no_speech_timeout_s=no_speech_timeout_s,
         stop_event=stop_event,
     )
+
+
+async def record_utterance_vad(
+    *,
+    device: int | str | None = None,
+    sample_rate: int = 16000,
+    min_rms_threshold: float = 0.0025,
+    silence_duration_ms: int = 600,
+    max_record_s: float = 15.0,
+    no_speech_timeout_s: float = 6.0,
+    stop_event: threading.Event | None = None,
+) -> bytes | None:
+    """Async wrapper returning captured WAV bytes or None."""
+    res = await record_utterance_vad_detailed(
+        device=device,
+        sample_rate=sample_rate,
+        min_rms_threshold=min_rms_threshold,
+        silence_duration_ms=silence_duration_ms,
+        max_record_s=max_record_s,
+        no_speech_timeout_s=no_speech_timeout_s,
+        stop_event=stop_event,
+    )
+    return res.wav_bytes
