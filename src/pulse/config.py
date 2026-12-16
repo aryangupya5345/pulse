@@ -67,12 +67,14 @@ class VoiceConfig(BaseModel):
     """Indian-accent optimized voice I/O configuration."""
 
     sample_rate: int = 16000
-    silence_duration_ms: int = 850
+    silence_duration_ms: int = 600
     max_record_seconds: float = 15.0
+    active_followup_seconds: float = 12.0
     tts_voice: str = "en-IN-NeerjaExpressiveNeural"
-    tts_rate: str = "+8%"
+    tts_rate: str = "+10%"
     barge_in: bool = True
-    wake_phrases: list[str] = Field(default_factory=lambda: ["hey pulse", "pulse"])
+    barge_in_rms_threshold: float = 0.065
+    wake_phrases: list[str] = Field(default_factory=lambda: ["hey pulse", "ok pulse", "pulse"])
     custom_vocab: list[str] = Field(
         default_factory=lambda: [
             "Pulse",

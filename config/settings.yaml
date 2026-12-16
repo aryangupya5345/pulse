@@ -26,13 +26,16 @@ ollama:
 
 voice:
   sample_rate: 16000
-  silence_duration_ms: 850
+  silence_duration_ms: 600
   max_record_seconds: 15.0
+  active_followup_seconds: 12.0
   tts_voice: "en-IN-NeerjaExpressiveNeural"
-  tts_rate: "+8%"
+  tts_rate: "+10%"
   barge_in: true
+  barge_in_rms_threshold: 0.065
   wake_phrases:
     - "hey pulse"
+    - "ok pulse"
     - "pulse"
   custom_vocab:
     - "Pulse"

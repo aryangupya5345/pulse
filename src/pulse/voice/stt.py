@@ -28,10 +28,11 @@ class STTResult(BaseModel):
 
 
 def build_indian_vocab_prompt(vocab: list[str]) -> str:
-    """Build bias prompt helping Whisper/Gemini recognize Indian English & local names."""
+    """Build bias prompt helping Whisper/Gemini recognize Indian English & Hinglish."""
     joined = ", ".join(vocab)
     return (
-        "Indian English speaker giving PC assistant voice commands. "
+        "Indian English speaker (possibly mixing everyday Hindi words like haan, nahi, "
+        "kar do, kya, batao, band karo) giving crisp PC assistant voice commands. "
         f"Common names and terms: {joined}."
     )
 
@@ -180,10 +181,11 @@ class IndianAccentSTT:
                     "parts": [
                         {
                             "text": (
-                                "Transcribe the spoken Indian English audio verbatim into text. "
+                                "Transcribe the spoken Indian English (or Hinglish) audio "
+                                "verbatim into clean plain text. "
                                 f"Vocabulary hints: {vocab_hint}. "
                                 "Output ONLY the exact words spoken, no quotes or commentary. "
-                                "If silence or unintelligible noise, output empty text."
+                                "If only background noise or silence, output empty text."
                             )
                         },
                         {"inlineData": {"mimeType": "audio/wav", "data": b64}},

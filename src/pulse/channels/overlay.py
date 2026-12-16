@@ -7,6 +7,7 @@ import json
 import queue
 import threading
 import tkinter as tk
+from collections.abc import AsyncIterator
 from typing import Any
 
 from pulse.config import RuntimeMode
@@ -15,7 +16,7 @@ from pulse.core.schemas import StreamEvent
 from pulse.security.policy import ActionTier
 from pulse.voice.audio import play_chime, record_utterance_vad
 from pulse.voice.stt import IndianAccentSTT
-from pulse.voice.tts import IndianAccentTTS
+from pulse.voice.tts import IndianAccentTTS, pop_complete_sentences
 
 
 class PulseOverlayWindow:
@@ -249,36 +250,61 @@ class PulseOverlayWindow:
 
     async def _run_text_turn(self, prompt: str, *, speak: bool) -> None:
         self._ui_queue.put(("status", "Thinking..."))
-        chunks: list[str] = []
         meta_seen: StreamEvent | None = None
-        try:
-            async for ev in self._engine.stream_turn(
-                prompt,
-                session_id="overlay",
-                channel="overlay",
-                mode=self._mode,
-                approval_cb=self._overlay_approval_cb,
-            ):
-                if ev.type == "meta":
-                    meta_seen = ev
-                elif ev.type == "token":
-                    chunks.append(ev.delta)
-                    self._ui_queue.put(("append", ev.delta))
-                elif ev.type == "tool_start":
-                    self._ui_queue.put(("status", f"Running {ev.tool_name}..."))
-                elif ev.type == "done":
-                    prov = ev.provider or (meta_seen.provider if meta_seen else "")
-                    ms = f"{ev.latency_ms:.0f}ms" if ev.latency_ms is not None else ""
-                    self._ui_queue.put(("status", f"Done • {prov} • {ms}"))
-                elif ev.type == "error":
-                    self._ui_queue.put(("status", f"Error: {ev.error}"))
-                    return
-        except Exception as exc:
-            self._ui_queue.put(("status", f"Error: {exc}"))
-            return
+        sentence_queue: asyncio.Queue[str | None] = asyncio.Queue()
 
-        if speak and chunks:
-            await self._tts.speak("".join(chunks))
+        async def sentence_iter() -> AsyncIterator[str]:
+            while True:
+                item = await sentence_queue.get()
+                if item is None:
+                    break
+                yield item
+
+        async def consume() -> None:
+            nonlocal meta_seen
+            buf = ""
+            try:
+                async for ev in self._engine.stream_turn(
+                    prompt,
+                    session_id="overlay",
+                    channel="overlay",
+                    mode=self._mode,
+                    approval_cb=self._overlay_approval_cb,
+                ):
+                    if ev.type == "meta":
+                        meta_seen = ev
+                    elif ev.type == "token":
+                        self._ui_queue.put(("append", ev.delta))
+                        if speak:
+                            buf += ev.delta
+                            ready, buf = pop_complete_sentences(buf)
+                            for s in ready:
+                                await sentence_queue.put(s)
+                    elif ev.type == "tool_start":
+                        self._ui_queue.put(("status", f"Running {ev.tool_name}..."))
+                    elif ev.type == "done":
+                        if speak and buf.strip():
+                            await sentence_queue.put(buf.strip())
+                            buf = ""
+                        prov = ev.provider or (meta_seen.provider if meta_seen else "")
+                        ms = f"{ev.latency_ms:.0f}ms" if ev.latency_ms is not None else ""
+                        self._ui_queue.put(("status", f"Done • {prov} • {ms}"))
+                    elif ev.type == "error":
+                        self._ui_queue.put(("status", f"Error: {ev.error}"))
+                        return
+            except Exception as exc:
+                self._ui_queue.put(("status", f"Error: {exc}"))
+            finally:
+                if speak:
+                    await sentence_queue.put(None)
+
+        if speak:
+            task = asyncio.create_task(consume())
+            await self._tts.speak_stream(sentence_iter())
+            if not task.done():
+                await task
+        else:
+            await consume()
 
     def _poll_ui_queue(self) -> None:
         while True:

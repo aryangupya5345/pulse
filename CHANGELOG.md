@@ -2,6 +2,14 @@
 
 All notable changes to **Pulse** are documented in this file.
 
+## [1.1.0] - 2026-12-16
+
+### Changed & Added (Voice & Active Communication)
+- **Streaming Sentence-by-Sentence TTS (`src/pulse/voice/tts.py`):** Prefetches and plays each completed sentence while subsequent tokens stream, stripping markdown/URLs cleanly for natural speech.
+- **Active Full-Duplex Barge-In (`src/pulse/voice/audio.py`):** Monitors sustained mic speech (`>=200ms` above echo threshold) during TTS playback so you can interrupt Pulse naturally mid-sentence.
+- **Zero-API Local Wake Gate & 12s Active Follow-Up (`src/pulse/voice/wake.py`, `voice_channel.py`):** Uses Windows `System.Speech` keyword grammar locally for `"Hey Pulse"`, then keeps active follow-up conversation open for `12s` without repeating the wake phrase.
+- **Bluetooth/Speaker Rate Resilience & `pulse audio-test`:** Auto-resamples output PCM when hardware rejects `24 kHz`, expands Hinglish voice confirmations (`haanji`, `bilkul`, `rehne do`, `band karo`), and adds `pulse audio-test`.
+
 ## [1.0.0] - 2026-12-15
 
 ### Added

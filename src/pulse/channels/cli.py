@@ -322,6 +322,55 @@ def voice(
         console.print("\n[dim]Voice stopped.[/dim]")
 
 
+@app.command("audio-test")
+def audio_test(
+    speak: Annotated[bool, typer.Option(help="Also test Indian-accent STT & TTS live.")] = True,
+) -> None:
+    """Check mic pickup RMS, speaker playback (edge-tts en-IN), and optional live STT."""
+    import sounddevice as sd
+
+    from pulse.voice.audio import compute_rms, play_chime, record_utterance_vad
+    from pulse.voice.stt import IndianAccentSTT
+    from pulse.voice.tts import IndianAccentTTS
+
+    console.print(f"Default audio devices: [cyan]{sd.default.device}[/cyan]")
+    play_chime(880.0, 0.08)
+
+    async def _test() -> None:
+        async with _inprocess_engine() as engine:
+            tts = IndianAccentTTS(engine.settings.voice)
+            await tts.speak("Pulse voice check ready. Please speak a short sentence.")
+            console.print("[cyan]Listening for up to 5 seconds...[/cyan]")
+            wav = await record_utterance_vad(
+                sample_rate=engine.settings.voice.sample_rate,
+                silence_duration_ms=engine.settings.voice.silence_duration_ms,
+                max_record_s=6.0,
+                no_speech_timeout_s=5.0,
+            )
+            if not wav:
+                console.print("[yellow]No speech detected on default mic.[/yellow]")
+                return
+            import numpy as np
+
+            pcm = np.frombuffer(wav[44:], dtype=np.int16)
+            rms = compute_rms(pcm)
+            console.print(f"[green]Mic captured {len(pcm)} samples (RMS={rms:.3f})[/green]")
+            if speak:
+                stt = IndianAccentSTT(
+                    http_client=engine.http_client,
+                    vault=engine.vault,
+                    voice_cfg=engine.settings.voice,
+                    providers_cfg=engine.providers_cfg,
+                )
+                res = await stt.transcribe(wav)
+                console.print(
+                    f"Heard ([cyan]{res.provider}[/cyan], {res.latency_ms:.0f}ms): {res.text}"
+                )
+                await tts.speak(f"I heard: {res.text}")
+
+    asyncio.run(_test())
+
+
 @app.command()
 def desktop() -> None:
     """Launch Pulse System Tray + Global Hotkeys (Alt+Space bar, Ctrl+Shift+Space voice)."""
