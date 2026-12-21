@@ -126,30 +126,97 @@ def _click_ui_sync(control_name: str, window_title: str, control_type: str) -> s
         return f"Clicked '{getattr(ctrl, 'Name', control_name)}'."
 
 
-def _paste_text(auto: Any, text: str, press_enter: bool) -> None:
-    """Paste exact text via clipboard to avoid dropped/repeated SendKeys characters."""
-    import contextlib
+def _send_unicode_keys(text: str, press_enter: bool) -> None:
+    """Type exact text directly via Windows SendInput (KEYEVENTF_UNICODE) with zero clipboard."""
+    import ctypes
     import time
+    from ctypes import wintypes
 
-    import pyperclip
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
 
-    previous_clip: str | None = None
-    try:
-        previous_clip = pyperclip.paste()
-    except Exception:
-        previous_clip = None
+    input_keyboard = 1
+    keyeventf_keyup = 0x0002
+    keyeventf_unicode = 0x0004
+    vk_return = 0x0D
 
-    try:
-        pyperclip.copy(text)
-        time.sleep(0.08)
-        auto.SendKeys("{Ctrl}v", waitTime=0.12)
-        if press_enter:
-            auto.SendKeys("{Enter}", waitTime=0.05)
-        time.sleep(0.12)
-    finally:
-        if previous_clip is not None:
-            with contextlib.suppress(Exception):
-                pyperclip.copy(previous_clip)
+    class KeybdInput(ctypes.Structure):
+        _fields_ = [
+            ("wVk", wintypes.WORD),
+            ("wScan", wintypes.WORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ctypes.c_size_t),
+        ]
+
+    class MouseInput(ctypes.Structure):
+        _fields_ = [
+            ("dx", wintypes.LONG),
+            ("dy", wintypes.LONG),
+            ("mouseData", wintypes.DWORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ctypes.c_size_t),
+        ]
+
+    class HardwareInput(ctypes.Structure):
+        _fields_ = [
+            ("uMsg", wintypes.DWORD),
+            ("wParamL", wintypes.WORD),
+            ("wParamH", wintypes.WORD),
+        ]
+
+    class InputUnion(ctypes.Union):
+        _fields_ = [
+            ("ki", KeybdInput),
+            ("mi", MouseInput),
+            ("hi", HardwareInput),
+        ]
+
+    class Input(ctypes.Structure):
+        _fields_ = [
+            ("type", wintypes.DWORD),
+            ("union", InputUnion),
+        ]
+
+    def send_events(events: list[Input]) -> None:
+        if not events:
+            return
+        arr = (Input * len(events))(*events)
+        user32.SendInput(len(events), arr, ctypes.sizeof(Input))
+
+    def send_vk(vk: int) -> None:
+        down = Input(type=input_keyboard, union=InputUnion(ki=KeybdInput(vk, 0, 0, 0, 0)))
+        up = Input(
+            type=input_keyboard,
+            union=InputUnion(ki=KeybdInput(vk, 0, keyeventf_keyup, 0, 0)),
+        )
+        send_events([down, up])
+
+    # Normalize newlines and type character-by-character via UTF-16 code units.
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    for ch in normalized:
+        if ch == "\n":
+            send_vk(vk_return)
+            time.sleep(0.02)
+            continue
+        encoded = ch.encode("utf-16-le")
+        for i in range(0, len(encoded), 2):
+            code_unit = int.from_bytes(encoded[i : i + 2], "little")
+            down = Input(
+                type=input_keyboard,
+                union=InputUnion(ki=KeybdInput(0, code_unit, keyeventf_unicode, 0, 0)),
+            )
+            up = Input(
+                type=input_keyboard,
+                union=InputUnion(
+                    ki=KeybdInput(0, code_unit, keyeventf_unicode | keyeventf_keyup, 0, 0)
+                ),
+            )
+            send_events([down, up])
+        time.sleep(0.008)
+
+    if press_enter:
+        send_vk(vk_return)
 
 
 def _type_ui_sync(
@@ -165,7 +232,7 @@ def _type_ui_sync(
             win = auto.WindowControl(searchDepth=1, SubName=window_title.strip())
             if win.Exists(2, 0.2):
                 win.SetFocus()
-                time.sleep(0.25)
+                time.sleep(0.35)
                 root = win
 
         if root is None:
@@ -176,12 +243,12 @@ def _type_ui_sync(
             if ctrl is None:
                 raise RuntimeError(f"Input control '{control_name}' not found.")
             ctrl.Click(simulateMove=False)
-            time.sleep(0.1)
-            _paste_text(auto, text, press_enter)
+            time.sleep(0.15)
+            _send_unicode_keys(text, press_enter)
             return f"Typed into '{getattr(ctrl, 'Name', control_name)}'."
 
-        time.sleep(0.25)
-        _paste_text(auto, text, press_enter)
+        time.sleep(0.35)
+        _send_unicode_keys(text, press_enter)
         return "Typed into focused window."
 
 
