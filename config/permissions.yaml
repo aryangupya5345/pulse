@@ -1,6 +1,8 @@
 # Pulse 4-Tier Permission & Sandbox Policy
+# Only sensitive/destructive/external actions ask [y/N].
+# Safe actions (open apps, type/click in UI, clipboard, workspace writes, read-only queries) run immediately.
 
-confirm_all_system_actions: true
+confirm_all_system_actions: false
 
 workspace_dirs:
   - "~/Documents/PulseWorkspace"

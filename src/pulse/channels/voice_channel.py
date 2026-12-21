@@ -121,12 +121,22 @@ class VoiceChannel:
             providers_cfg=engine.providers_cfg,
         )
         self.tts = IndianAccentTTS(engine.settings.voice)
+        self._flat_mic_warned = False
 
     async def _voice_approval_cb(
         self, tool_name: str, _reason: str, _tier: ActionTier, args: dict[str, Any]
     ) -> bool:
-        target = args.get("target") or args.get("path") or args.get("command") or tool_name
-        prompt = f"Confirm {tool_name} on {str(target)[:40]}? Say yes or no."
+        target = (
+            args.get("target")
+            or args.get("path")
+            or args.get("src")
+            or args.get("recipient")
+            or args.get("site")
+            or args.get("command")
+            or args.get("text")
+            or tool_name
+        )
+        prompt = f"Sensitive action: {tool_name} ({str(target)[:45]}). Confirm yes or no?"
         self.console.print(f"[yellow]{prompt}[/yellow]")
         await self.tts.speak(prompt, allow_barge_in=False)
         await asyncio.to_thread(play_chime, 720.0, 0.06)
@@ -245,12 +255,14 @@ class VoiceChannel:
             no_speech_timeout_s=no_speech_timeout_s,
         )
         if not rec.wav_bytes:
-            if rec.peak_rms <= 0.00005:
+            if rec.peak_rms <= 0.00005 and not self._flat_mic_warned:
+                self._flat_mic_warned = True
                 self.console.print(
                     "[yellow]Mic signal is flat (RMS<=0.00005). Check Lenovo F4 mic-mute key, "
                     "Windows input volume, or try `pulse audio-devices`.[/yellow]"
                 )
             return False, False
+        self._flat_mic_warned = False
         wav = rec.wav_bytes
 
         stt_res = await self.stt.transcribe(wav)

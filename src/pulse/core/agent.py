@@ -236,7 +236,18 @@ class PulseEngine:
         matched_skills = self.skills.match_for_query(decision.sanitized_text)
         turn_system_prompt = self._build_turn_prompt(matched_skills)
 
-        use_tools = enable_tools and (bool(matched_skills) or _needs_tools(decision.sanitized_text))
+        # Attach tools when the current query needs them, a skill matched, OR when
+        # the previous assistant turn asked a follow-up question / recent turn used tools.
+        recent_context_needs_tools = bool(history) and (
+            (history[-1].role == "assistant" and "?" in history[-1].content)
+            or any(_needs_tools(m.content) for m in history[-2:])
+        )
+
+        use_tools = enable_tools and (
+            bool(matched_skills)
+            or _needs_tools(decision.sanitized_text)
+            or recent_context_needs_tools
+        )
         gemini_tools = self.tools.to_gemini_tools() if use_tools else None
         openai_tools = self.tools.to_openai_tools() if use_tools else None
         max_steps = self.policy.config.limits.max_tool_steps if use_tools else 1

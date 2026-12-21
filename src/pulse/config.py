@@ -68,8 +68,8 @@ class VoiceConfig(BaseModel):
 
     input_device: int | str | None = None
     sample_rate: int = 16000
-    vad_min_rms: float = 0.0025
-    silence_duration_ms: int = 600
+    vad_min_rms: float = 0.0008
+    silence_duration_ms: int = 900
     max_record_seconds: float = 15.0
     active_followup_seconds: float = 12.0
     tts_voice: str = "en-IN-NeerjaExpressiveNeural"
