@@ -126,17 +126,46 @@ def _click_ui_sync(control_name: str, window_title: str, control_type: str) -> s
         return f"Clicked '{getattr(ctrl, 'Name', control_name)}'."
 
 
+def _paste_text(auto: Any, text: str, press_enter: bool) -> None:
+    """Paste exact text via clipboard to avoid dropped/repeated SendKeys characters."""
+    import contextlib
+    import time
+
+    import pyperclip
+
+    previous_clip: str | None = None
+    try:
+        previous_clip = pyperclip.paste()
+    except Exception:
+        previous_clip = None
+
+    try:
+        pyperclip.copy(text)
+        time.sleep(0.08)
+        auto.SendKeys("{Ctrl}v", waitTime=0.12)
+        if press_enter:
+            auto.SendKeys("{Enter}", waitTime=0.05)
+        time.sleep(0.12)
+    finally:
+        if previous_clip is not None:
+            with contextlib.suppress(Exception):
+                pyperclip.copy(previous_clip)
+
+
 def _type_ui_sync(
     control_name: str, text: str, window_title: str, press_enter: bool
 ) -> str:
+    import time
+
     import uiautomation as auto
 
     with auto.UIAutomationInitializerInThread():
         root = auto.GetForegroundControl()
         if window_title.strip():
             win = auto.WindowControl(searchDepth=1, SubName=window_title.strip())
-            if win.Exists(1, 0.2):
+            if win.Exists(2, 0.2):
                 win.SetFocus()
+                time.sleep(0.25)
                 root = win
 
         if root is None:
@@ -147,14 +176,12 @@ def _type_ui_sync(
             if ctrl is None:
                 raise RuntimeError(f"Input control '{control_name}' not found.")
             ctrl.Click(simulateMove=False)
-            ctrl.SendKeys(text, interval=0.01, waitTime=0.05)
-            if press_enter:
-                ctrl.SendKeys("{Enter}")
+            time.sleep(0.1)
+            _paste_text(auto, text, press_enter)
             return f"Typed into '{getattr(ctrl, 'Name', control_name)}'."
 
-        auto.SendKeys(text, interval=0.01, waitTime=0.05)
-        if press_enter:
-            auto.SendKeys("{Enter}")
+        time.sleep(0.25)
+        _paste_text(auto, text, press_enter)
         return "Typed into focused window."
 
 
