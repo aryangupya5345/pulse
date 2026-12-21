@@ -178,11 +178,15 @@ def _send_unicode_keys(text: str, press_enter: bool) -> None:
             ("union", InputUnion),
         ]
 
-    def send_events(events: list[Input]) -> None:
-        if not events:
-            return
-        arr = (Input * len(events))(*events)
-        user32.SendInput(len(events), arr, ctypes.sizeof(Input))
+    user32.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(Input), ctypes.c_int)
+    user32.SendInput.restype = wintypes.UINT
+
+    def send_single(ev: Input) -> None:
+        arr = (Input * 1)(ev)
+        sent = user32.SendInput(1, arr, ctypes.sizeof(Input))
+        if sent != 1:
+            time.sleep(0.015)
+            user32.SendInput(1, arr, ctypes.sizeof(Input))
 
     def send_vk(vk: int) -> None:
         down = Input(type=input_keyboard, union=InputUnion(ki=KeybdInput(vk, 0, 0, 0, 0)))
@@ -190,14 +194,16 @@ def _send_unicode_keys(text: str, press_enter: bool) -> None:
             type=input_keyboard,
             union=InputUnion(ki=KeybdInput(vk, 0, keyeventf_keyup, 0, 0)),
         )
-        send_events([down, up])
+        send_single(down)
+        time.sleep(0.008)
+        send_single(up)
 
-    # Normalize newlines and type character-by-character via UTF-16 code units.
+    # Normalize newlines and type character-by-character with WinUI3-safe pacing.
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
     for ch in normalized:
         if ch == "\n":
             send_vk(vk_return)
-            time.sleep(0.02)
+            time.sleep(0.03)
             continue
         encoded = ch.encode("utf-16-le")
         for i in range(0, len(encoded), 2):
@@ -212,8 +218,10 @@ def _send_unicode_keys(text: str, press_enter: bool) -> None:
                     ki=KeybdInput(0, code_unit, keyeventf_unicode | keyeventf_keyup, 0, 0)
                 ),
             )
-            send_events([down, up])
-        time.sleep(0.008)
+            send_single(down)
+            time.sleep(0.005)
+            send_single(up)
+        time.sleep(0.015)
 
     if press_enter:
         send_vk(vk_return)
@@ -232,7 +240,7 @@ def _type_ui_sync(
             win = auto.WindowControl(searchDepth=1, SubName=window_title.strip())
             if win.Exists(2, 0.2):
                 win.SetFocus()
-                time.sleep(0.35)
+                time.sleep(0.55)
                 root = win
 
         if root is None:
@@ -243,11 +251,11 @@ def _type_ui_sync(
             if ctrl is None:
                 raise RuntimeError(f"Input control '{control_name}' not found.")
             ctrl.Click(simulateMove=False)
-            time.sleep(0.15)
+            time.sleep(0.2)
             _send_unicode_keys(text, press_enter)
             return f"Typed into '{getattr(ctrl, 'Name', control_name)}'."
 
-        time.sleep(0.35)
+        time.sleep(0.55)
         _send_unicode_keys(text, press_enter)
         return "Typed into focused window."
 
