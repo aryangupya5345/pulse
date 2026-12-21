@@ -78,7 +78,7 @@ _TOOL_HINT_RE = re.compile(
     r"latest|today|current|weather|price|stock|score|who is|file|files|folder|directory|"
     r"path|read|write|save|create|edit|move|rename|delete|remove|trash|open|launch|start|"
     r"app|apps|run|execute|powershell|cmd|terminal|shell|clipboard|copy|paste|screen|ocr|"
-    r"screenshot|cpu|ram|disk|battery|memory|process|processes|notepad|chrome|edge|vscode|"
+    r"screenshot|cpu|ram|disk|battery|memory|process|processes|notepad|chrome|brave|edge|vscode|"
     r"whatsapp|telegram|spotify|click|type|press|hotkey|window|tab|login|sign in|signin|"
     r"password|autofill|fill|send|message|msg|remember|recall|forget|index|rag|docs|notes|"
     r"downloads|brief|yt|youtube|studio|volume|sound|audio|mute|unmute|brightness|dim|"

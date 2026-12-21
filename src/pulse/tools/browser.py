@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -74,8 +76,46 @@ def format_dom_snapshot(data: dict[str, Any]) -> str:
     return f'<UNTRUSTED_WEB_DATA source="browser">\n{body}\n</UNTRUSTED_WEB_DATA>'
 
 
+def find_brave_executable() -> str | None:
+    """Locate Brave Browser executable on Windows."""
+    candidates = [
+        Path(os.environ.get("LOCALAPPDATA", ""))
+        / "BraveSoftware"
+        / "Brave-Browser"
+        / "Application"
+        / "brave.exe",
+        Path(os.environ.get("PROGRAMFILES", ""))
+        / "BraveSoftware"
+        / "Brave-Browser"
+        / "Application"
+        / "brave.exe",
+        Path(os.environ.get("PROGRAMFILES(X86)", ""))
+        / "BraveSoftware"
+        / "Brave-Browser"
+        / "Application"
+        / "brave.exe",
+    ]
+    for path in candidates:
+        if path.is_file():
+            return str(path)
+    return shutil.which("brave")
+
+
+def _normalize_browser_name(browser: str | None) -> str | None:
+    if not browser:
+        return None
+    low = browser.strip().lower()
+    if "brave" in low:
+        return "brave"
+    if "edge" in low or "msedge" in low:
+        return "msedge"
+    if "chrome" in low:
+        return "chrome"
+    return None
+
+
 class BrowserSessionManager:
-    """Lazily manages a dedicated Pulse Chrome/Edge Playwright profile on demand."""
+    """Lazily manages dedicated Pulse Chrome/Edge/Brave Playwright profiles on demand."""
 
     def __init__(self, profile_dir: Path | None = None) -> None:
         root = find_project_root()
@@ -83,37 +123,72 @@ class BrowserSessionManager:
         self._pw: Any = None
         self._context: Any = None
         self._page: Any = None
+        self._active_browser: str | None = None
 
-    async def get_page(self) -> Any:
-        """Start dedicated persistent Chrome/Edge profile if closed, and return active page."""
-        if self._page is not None and not self._page.is_closed():
+    def _profile_for(self, browser_name: str) -> Path:
+        if browser_name == "chrome":
+            return self.profile_dir
+        return self.profile_dir.parent / f"{self.profile_dir.name}_{browser_name}"
+
+    async def get_page(self, browser: str | None = None) -> Any:
+        """Start dedicated persistent browser profile for requested browser and return page."""
+        requested = _normalize_browser_name(browser)
+        if (
+            self._page is not None
+            and not self._page.is_closed()
+            and (requested is None or requested == self._active_browser)
+        ):
             return self._page
+
+        if (
+            self._context is not None
+            and requested is not None
+            and requested != self._active_browser
+        ):
+            await self.close()
 
         from playwright.async_api import async_playwright
 
-        self.profile_dir.mkdir(parents=True, exist_ok=True)
         if self._pw is None:
             self._pw = await async_playwright().start()
 
         if self._context is None:
+            candidates: list[str | None]
+            if requested is not None:
+                candidates = [requested, "chrome", "msedge", None]
+            else:
+                candidates = ["chrome", "msedge", "brave", None]
+
+            seen: set[str | None] = set()
             launch_err: Exception | None = None
-            for channel in ("chrome", "msedge", None):
+            for choice in candidates:
+                if choice in seen:
+                    continue
+                seen.add(choice)
+                prof_dir = self._profile_for(choice or "chromium")
+                prof_dir.mkdir(parents=True, exist_ok=True)
                 try:
                     kwargs: dict[str, Any] = {
-                        "user_data_dir": str(self.profile_dir),
+                        "user_data_dir": str(prof_dir),
                         "headless": False,
                         "viewport": {"width": 1280, "height": 800},
                     }
-                    if channel is not None:
-                        kwargs["channel"] = channel
+                    if choice == "brave":
+                        brave_exe = find_brave_executable()
+                        if not brave_exe:
+                            continue
+                        kwargs["executable_path"] = brave_exe
+                    elif choice is not None:
+                        kwargs["channel"] = choice
                     self._context = await self._pw.chromium.launch_persistent_context(**kwargs)
+                    self._active_browser = choice or "chromium"
                     break
                 except Exception as exc:
                     launch_err = exc
                     continue
             if self._context is None:
                 raise RuntimeError(
-                    f"Could not launch Chrome/Edge/Chromium for Pulse browser: {launch_err}"
+                    f"Could not launch Chrome/Edge/Brave/Chromium for Pulse browser: {launch_err}"
                 )
 
         pages = self._context.pages
@@ -129,6 +204,7 @@ class BrowserSessionManager:
         if self._pw is not None:
             await self._pw.stop()
             self._pw = None
+        self._active_browser = None
         return "Closed Pulse browser session."
 
 
@@ -152,7 +228,8 @@ def register_browser_tools(
         err = policy.validate_external_url(url)
         if err is not None:
             raise ValueError(err)
-        page = await mgr.get_page()
+        requested_browser = str(args.get("browser", "")).strip() or None
+        page = await mgr.get_page(browser=requested_browser)
         await page.goto(url, wait_until="domcontentloaded", timeout=20000)
         await page.wait_for_timeout(400)
         return await snapshot_current(page)
@@ -281,10 +358,20 @@ def register_browser_tools(
     registry.register(
         ToolSpec(
             name="browser_navigate",
-            description="Open a URL in Pulse's dedicated browser and return numbered elements.",
+            description=(
+                "Open a URL in Pulse's dedicated browser (brave, chrome, or edge) "
+                "and return numbered elements."
+            ),
             parameters={
                 "type": "object",
-                "properties": {"url": {"type": "string", "description": "Website URL."}},
+                "properties": {
+                    "url": {"type": "string", "description": "Website URL."},
+                    "browser": {
+                        "type": "string",
+                        "enum": ["brave", "chrome", "edge"],
+                        "description": "Which browser to use if specified by the user.",
+                    },
+                },
                 "required": ["url"],
             },
             handler=handle_navigate,

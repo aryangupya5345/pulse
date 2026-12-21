@@ -30,6 +30,8 @@ _COMMON_APPS: dict[str, str] = {
     "settings": "ms-settings:",
     "chrome": "chrome.exe",
     "google chrome": "chrome.exe",
+    "brave": r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+    "brave browser": r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
     "edge": "msedge.exe",
     "microsoft edge": "msedge.exe",
     "vscode": "code",
