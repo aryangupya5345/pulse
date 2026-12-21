@@ -16,39 +16,52 @@ from pulse.tools.registry import ToolRegistry, ToolSpec
 
 
 def _send_whatsapp_desktop_sync(recipient: str, message: str) -> str:
-    """Open WhatsApp Desktop chat via URI or UIA search and send confirmed message."""
+    """Open WhatsApp Desktop chat reliably using zero-clipboard Unicode typing."""
+    import uiautomation as auto
+
+    from pulse.tools.ui_automation import _send_unicode_keys
+
     digits = "".join(ch for ch in recipient if ch.isdigit())
     if len(digits) >= 8:
         encoded = urllib.parse.quote(message)
         os.startfile(f"whatsapp://send?phone={digits}&text={encoded}")
-        import uiautomation as auto
-
-        time.sleep(2.0)
         with auto.UIAutomationInitializerInThread():
             win = auto.WindowControl(searchDepth=1, SubName="WhatsApp")
-            if win.Exists(2, 0.3):
+            if win.Exists(8, 0.4):
                 win.SetFocus()
+                time.sleep(0.8)
                 auto.SendKeys("{Enter}")
-                return f"Sent WhatsApp message to {recipient}."
-        return f"Opened WhatsApp draft for {recipient} (press Enter if window is still loading)."
-
-    import uiautomation as auto
+                return (
+                    f"Sent WhatsApp draft to {recipient}. "
+                    "Use screen_verify to confirm it appeared in the chat."
+                )
+        return (
+            f"Opened WhatsApp draft for {recipient} "
+            "(window still loading; inspect with screen_inspect)."
+        )
 
     os.startfile("whatsapp:")
-    time.sleep(1.5)
     with auto.UIAutomationInitializerInThread():
         win = auto.WindowControl(searchDepth=1, SubName="WhatsApp")
-        if not win.Exists(3, 0.3):
+        if not win.Exists(8, 0.4):
             raise RuntimeError(
-                "WhatsApp Desktop window not found. Open WhatsApp Web via browser instead."
+                "WhatsApp Desktop window not found. Use screen_inspect or open WhatsApp Web."
             )
         win.SetFocus()
-        auto.SendKeys("{Ctrl}f", waitTime=0.2)
-        auto.SendKeys(recipient, interval=0.02, waitTime=0.6)
-        auto.SendKeys("{Enter}", waitTime=0.4)
-        auto.SendKeys(message, interval=0.01, waitTime=0.2)
-        auto.SendKeys("{Enter}")
-        return f"Sent WhatsApp message to '{recipient}'."
+        time.sleep(1.0)
+        auto.SendKeys("{Ctrl}f", waitTime=0.35)
+        time.sleep(0.25)
+        _send_unicode_keys(recipient, press_enter=False)
+        time.sleep(1.1)
+        # Select first search result cleanly instead of pressing Enter inside the search box.
+        auto.SendKeys("{Down}", waitTime=0.2)
+        auto.SendKeys("{Enter}", waitTime=0.6)
+        time.sleep(0.45)
+        _send_unicode_keys(message, press_enter=True)
+        return (
+            f"Typed & submitted WhatsApp message to '{recipient}'. "
+            "Call screen_verify to confirm it actually appeared in the chat."
+        )
 
 
 def register_messaging_tools(

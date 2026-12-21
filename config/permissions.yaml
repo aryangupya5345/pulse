@@ -4,6 +4,15 @@
 
 confirm_all_system_actions: false
 
+blocked_capture_titles:
+  - "credential manager"
+  - "windows security"
+  - "bitwarden"
+  - "1password"
+  - "keepass"
+  - "lastpass"
+  - "enter password"
+
 workspace_dirs:
   - "~/Documents/PulseWorkspace"
 

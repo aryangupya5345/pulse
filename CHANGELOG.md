@@ -2,6 +2,13 @@
 
 All notable changes to **Pulse** are documented in this file.
 
+## [1.3.0] - 2026-12-21
+
+### Added
+- **On-Demand See -> Act -> Verify Vision Engine (`src/pulse/tools/vision.py`):** `screen_inspect`, `screen_click_visual`, and `screen_verify` using compressed `1280px` JPEG + Gemini 2.5 Flash Vision (`thinkingBudget: 0`), with privacy window blocklist (`blocked_capture_titles` in `config/permissions.yaml`).
+- **Video & Web-Series Playback Control (`src/pulse/tools/media_control.py`):** Instant `play_pause`, `forward_10`/`backward_10`, custom seek seconds, `fullscreen`, `exit_fullscreen`, `mute_video`, `captions_toggle`, `next_episode`, `speed_up`/`speed_down`, and vision-powered `skip_ad` / `skip_intro`.
+- **Upgraded WhatsApp Desktop Flow (`src/pulse/tools/messaging.py`):** Waits for WhatsApp window readiness, uses zero-clipboard Unicode typing, selects first search result with `{Down}+{Enter}`, and encourages `screen_verify` confirmation.
+
 ## [1.2.0] - 2026-12-21
 
 ### Added

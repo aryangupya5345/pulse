@@ -35,7 +35,18 @@ class PolicyLimits(BaseModel):
 class PermissionsConfig(BaseModel):
     """Loaded permissions.yaml schema."""
 
-    confirm_all_system_actions: bool = True
+    confirm_all_system_actions: bool = False
+    blocked_capture_titles: list[str] = Field(
+        default_factory=lambda: [
+            "credential manager",
+            "windows security",
+            "bitwarden",
+            "1password",
+            "keepass",
+            "lastpass",
+            "enter password",
+        ]
+    )
     workspace_dirs: list[str] = Field(default_factory=lambda: ["~/Documents/PulseWorkspace"])
     blocked_path_patterns: list[str] = Field(default_factory=list)
     blocked_shell_patterns: list[str] = Field(default_factory=list)
