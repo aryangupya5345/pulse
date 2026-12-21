@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 import time
 from collections.abc import AsyncIterator
@@ -225,7 +226,11 @@ class VoiceChannel:
 
         engine_task = asyncio.create_task(consume_engine())
         interrupted = await self.tts.speak_stream(sentence_iter())
-        if not engine_task.done():
+        if interrupted and not engine_task.done():
+            engine_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await engine_task
+        elif not engine_task.done():
             await engine_task
         return interrupted
 

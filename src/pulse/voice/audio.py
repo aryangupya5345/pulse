@@ -192,14 +192,16 @@ class AudioPlayer:
         threshold: float,
         input_device: int | str | None = None,
     ) -> None:
-        """Listen quietly for sustained human speech (~200ms) above speaker bleed."""
+        """Listen during TTS for sustained speech (~150ms) above adaptive speaker bleed."""
         try:
             import sounddevice as sd
 
             in_rate = resolve_input_rate(input_device, 16000)
             block_size = int(in_rate * 0.05)
             loud_streak = 0
-            time.sleep(0.25)
+            bleed_samples: list[float] = []
+            # Skip initial speaker start transient, then sample brief bleed baseline.
+            time.sleep(0.15)
             if stop_watch.is_set():
                 return
             with sd.InputStream(
@@ -212,14 +214,22 @@ class AudioPlayer:
                 while not stop_watch.is_set() and not self._stop_flag.is_set():
                     chunk, _ = mic.read(block_size)
                     rms = compute_rms(chunk[:, 0])
-                    if rms >= threshold:
+                    if len(bleed_samples) < 4:
+                        bleed_samples.append(rms)
+                        continue
+                    bleed_avg = sum(bleed_samples) / len(bleed_samples)
+                    effective_threshold = max(threshold, bleed_avg * 2.4)
+                    if rms >= effective_threshold:
                         loud_streak += 1
-                        if loud_streak >= 4:
+                        if loud_streak >= 3:
                             self._barge_in_triggered.set()
                             self.stop()
                             return
                     else:
                         loud_streak = 0
+                        bleed_samples.append(rms)
+                        if len(bleed_samples) > 10:
+                            bleed_samples.pop(0)
         except Exception:
             return
 

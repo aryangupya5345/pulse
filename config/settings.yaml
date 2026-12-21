@@ -34,7 +34,7 @@ voice:
   tts_voice: "en-IN-NeerjaExpressiveNeural"
   tts_rate: "+10%"
   barge_in: true
-  barge_in_rms_threshold: 0.065
+  barge_in_rms_threshold: 0.0045
   wake_phrases:
     - "hey pulse"
     - "ok pulse"

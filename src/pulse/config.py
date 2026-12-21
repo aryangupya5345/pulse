@@ -75,7 +75,7 @@ class VoiceConfig(BaseModel):
     tts_voice: str = "en-IN-NeerjaExpressiveNeural"
     tts_rate: str = "+10%"
     barge_in: bool = True
-    barge_in_rms_threshold: float = 0.065
+    barge_in_rms_threshold: float = 0.0045
     wake_phrases: list[str] = Field(default_factory=lambda: ["hey pulse", "ok pulse", "pulse"])
     custom_vocab: list[str] = Field(
         default_factory=lambda: [
