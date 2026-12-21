@@ -44,6 +44,7 @@ from pulse.tools.messaging import register_messaging_tools
 from pulse.tools.ocr import register_ocr_tools
 from pulse.tools.registry import ApprovalCallback, ToolRegistry
 from pulse.tools.shell import register_shell_tools
+from pulse.tools.system_control import register_system_control_tools
 from pulse.tools.ui_automation import register_ui_tools
 from pulse.tools.web_search import register_web_tools
 from pulse.tools.windows_os import register_windows_tools
@@ -62,6 +63,7 @@ def build_default_registry(
     register_web_tools(registry, http_client, vault, policy)
     register_filesystem_tools(registry, policy)
     register_windows_tools(registry, policy)
+    register_system_control_tools(registry, policy)
     register_shell_tools(registry, policy)
     register_ocr_tools(registry)
     register_ui_tools(registry, policy)
@@ -79,7 +81,9 @@ _TOOL_HINT_RE = re.compile(
     r"screenshot|cpu|ram|disk|battery|memory|process|processes|notepad|chrome|edge|vscode|"
     r"whatsapp|telegram|spotify|click|type|press|hotkey|window|tab|login|sign in|signin|"
     r"password|autofill|fill|send|message|msg|remember|recall|forget|index|rag|docs|notes|"
-    r"downloads|brief|yt|youtube|studio|2025|2026|2027)\b"
+    r"downloads|brief|yt|youtube|studio|volume|sound|audio|mute|unmute|brightness|dim|"
+    r"bright|theme|dark mode|light mode|wifi|wi-fi|bluetooth|lock|sleep|restart|shutdown|"
+    r"reboot|play|pause|next|previous|skip|song|music|media|2025|2026|2027)\b"
     r"|https?://|~/|[a-z]:\\|\.(?:txt|md|py|pdf|docx|json|csv)\b)"
 )
 

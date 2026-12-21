@@ -127,7 +127,8 @@ class VoiceChannel:
         self, tool_name: str, _reason: str, _tier: ActionTier, args: dict[str, Any]
     ) -> bool:
         target = (
-            args.get("target")
+            args.get("action")
+            or args.get("target")
             or args.get("path")
             or args.get("src")
             or args.get("recipient")

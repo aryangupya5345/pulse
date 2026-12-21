@@ -2,6 +2,13 @@
 
 All notable changes to **Pulse** are documented in this file.
 
+## [1.2.0] - 2026-12-21
+
+### Added
+- **Native Windows `system_control` tool (`src/pulse/tools/system_control.py`):**
+  - Instant (no confirmation): Volume (`get`/`set`/`up`/`down`/`mute`/`unmute`/`toggle_mute` via CoreAudio COM), Brightness (`get`/`set`/`up`/`down` via WMI), Media keys (`play_pause`/`next`/`prev`/`stop`), Dark/Light theme (`winreg` + `WM_SETTINGCHANGE`), Lock screen, and `cancel_shutdown`.
+  - With `[y/N]` confirmation: `sleep`, `restart`, `shutdown`, and `wifi_on/off` / `bluetooth_on/off` (WinRT `Radio` API).
+
 ## [1.1.0] - 2026-12-16
 
 ### Changed & Added (Voice & Active Communication)
