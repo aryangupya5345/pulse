@@ -28,15 +28,72 @@ _COMMON_APPS: dict[str, str] = {
     "terminal": "wt.exe",
     "windows terminal": "wt.exe",
     "settings": "ms-settings:",
-    "chrome": "chrome.exe",
-    "google chrome": "chrome.exe",
-    "brave": r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
-    "brave browser": r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
-    "edge": "msedge.exe",
-    "microsoft edge": "msedge.exe",
     "vscode": "code",
     "vs code": "code",
 }
+
+_FILLER_WORDS = frozenset({"browser", "app", "application", "desktop", "the"})
+_BROWSER_ALIASES: dict[str, str] = {
+    "edge": "msedge",
+    "microsoft edge": "msedge",
+    "google chrome": "chrome",
+}
+
+
+def _normalize_app_query(name: str) -> str:
+    tokens = [t for t in name.strip().lower().split() if t not in _FILLER_WORDS]
+    return " ".join(tokens) if tokens else name.strip().lower()
+
+
+def discover_registry_app_paths() -> dict[str, Path]:
+    """Dynamically discover installed executables via Windows App Paths registry."""
+    import winreg
+
+    found: dict[str, Path] = {}
+    subkey = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, subkey) as root_key:
+                idx = 0
+                while True:
+                    try:
+                        child_name = winreg.EnumKey(root_key, idx)
+                        idx += 1
+                    except OSError:
+                        break
+                    try:
+                        with winreg.OpenKey(root_key, child_name) as app_key:
+                            exe_raw, _ = winreg.QueryValueEx(app_key, "")
+                        cleaned = str(exe_raw).strip().strip('"')
+                        exe_path = Path(cleaned)
+                        if exe_path.is_file():
+                            found.setdefault(Path(child_name).stem.lower(), exe_path)
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return found
+
+
+def discover_app_executable(name: str) -> Path | None:
+    """Dynamically resolve an installed Windows executable from Registry App Paths or PATH."""
+    norm = _normalize_app_query(name)
+    alias = _BROWSER_ALIASES.get(name.strip().lower(), _BROWSER_ALIASES.get(norm, norm))
+    reg_apps = discover_registry_app_paths()
+
+    for key in (name.strip().lower(), norm, alias):
+        if key in reg_apps:
+            return reg_apps[key]
+
+    for key, path in reg_apps.items():
+        if alias and alias in key:
+            return path
+
+    for candidate in (alias, norm, f"{alias}.exe"):
+        found = shutil.which(candidate)
+        if found:
+            return Path(found)
+    return None
 
 
 def discover_start_menu_apps() -> dict[str, Path]:
@@ -109,12 +166,19 @@ def _launch_app_sync(target: str) -> str:
             subprocess.Popen([found], shell=False)
             return f"Launched {cleaned} ({found})"
 
-    apps = discover_start_menu_apps()
-    if low in apps:
-        os.startfile(str(apps[low]))
-        return f"Launched Start Menu shortcut: {apps[low].name}"
+    reg_exe = discover_app_executable(cleaned)
+    if reg_exe is not None:
+        subprocess.Popen([str(reg_exe)], shell=False)
+        return f"Launched {cleaned} ({reg_exe.name})"
 
-    fuzzy = [(name, p) for name, p in apps.items() if low in name]
+    apps = discover_start_menu_apps()
+    norm = _normalize_app_query(cleaned)
+    for key in (low, norm):
+        if key in apps:
+            os.startfile(str(apps[key]))
+            return f"Launched Start Menu shortcut: {apps[key].name}"
+
+    fuzzy = [(name, p) for name, p in apps.items() if norm in name or low in name]
     if fuzzy:
         fuzzy.sort(key=lambda item: len(item[0]))
         best_name, best_path = fuzzy[0]

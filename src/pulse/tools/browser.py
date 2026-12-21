@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import os
-import shutil
+import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -12,6 +11,7 @@ from pulse.config import find_project_root
 from pulse.security.policy import ActionTier, PolicyDecision, PolicyEngine
 from pulse.security.vault import SecretVault
 from pulse.tools.registry import ToolRegistry, ToolSpec
+from pulse.tools.windows_os import discover_app_executable
 
 _EXTRACT_DOM_JS = """() => {
   const els = Array.from(document.querySelectorAll(
@@ -76,46 +76,21 @@ def format_dom_snapshot(data: dict[str, Any]) -> str:
     return f'<UNTRUSTED_WEB_DATA source="browser">\n{body}\n</UNTRUSTED_WEB_DATA>'
 
 
-def find_brave_executable() -> str | None:
-    """Locate Brave Browser executable on Windows."""
-    candidates = [
-        Path(os.environ.get("LOCALAPPDATA", ""))
-        / "BraveSoftware"
-        / "Brave-Browser"
-        / "Application"
-        / "brave.exe",
-        Path(os.environ.get("PROGRAMFILES", ""))
-        / "BraveSoftware"
-        / "Brave-Browser"
-        / "Application"
-        / "brave.exe",
-        Path(os.environ.get("PROGRAMFILES(X86)", ""))
-        / "BraveSoftware"
-        / "Brave-Browser"
-        / "Application"
-        / "brave.exe",
-    ]
-    for path in candidates:
-        if path.is_file():
-            return str(path)
-    return shutil.which("brave")
-
-
-def _normalize_browser_name(browser: str | None) -> str | None:
+def _slug_browser_name(browser: str | None) -> str | None:
     if not browser:
         return None
-    low = browser.strip().lower()
-    if "brave" in low:
-        return "brave"
-    if "edge" in low or "msedge" in low:
+    slug = re.sub(r"[^a-z0-9]+", "_", browser.strip().lower()).strip("_")
+    for suffix in ("_browser", "_app"):
+        slug = slug.removesuffix(suffix)
+    if slug in ("microsoft_edge", "edge"):
         return "msedge"
-    if "chrome" in low:
+    if slug == "google_chrome":
         return "chrome"
-    return None
+    return slug or None
 
 
 class BrowserSessionManager:
-    """Lazily manages dedicated Pulse Chrome/Edge/Brave Playwright profiles on demand."""
+    """Lazily manages dedicated persistent Playwright profiles for installed Chromium browsers."""
 
     def __init__(self, profile_dir: Path | None = None) -> None:
         root = find_project_root()
@@ -131,8 +106,8 @@ class BrowserSessionManager:
         return self.profile_dir.parent / f"{self.profile_dir.name}_{browser_name}"
 
     async def get_page(self, browser: str | None = None) -> Any:
-        """Start dedicated persistent browser profile for requested browser and return page."""
-        requested = _normalize_browser_name(browser)
+        """Start dedicated persistent profile for any requested/installed browser."""
+        requested = _slug_browser_name(browser)
         if (
             self._page is not None
             and not self._page.is_closed()
@@ -153,12 +128,11 @@ class BrowserSessionManager:
             self._pw = await async_playwright().start()
 
         if self._context is None:
-            candidates: list[str | None]
-            if requested is not None:
-                candidates = [requested, "chrome", "msedge", None]
-            else:
-                candidates = ["chrome", "msedge", "brave", None]
-
+            candidates: list[str | None] = (
+                [requested, "chrome", "msedge", None]
+                if requested is not None
+                else ["chrome", "msedge", None]
+            )
             seen: set[str | None] = set()
             launch_err: Exception | None = None
             for choice in candidates:
@@ -173,13 +147,13 @@ class BrowserSessionManager:
                         "headless": False,
                         "viewport": {"width": 1280, "height": 800},
                     }
-                    if choice == "brave":
-                        brave_exe = find_brave_executable()
-                        if not brave_exe:
-                            continue
-                        kwargs["executable_path"] = brave_exe
-                    elif choice is not None:
+                    if choice in ("chrome", "msedge"):
                         kwargs["channel"] = choice
+                    elif choice is not None:
+                        exe_path = discover_app_executable(choice)
+                        if exe_path is None:
+                            continue
+                        kwargs["executable_path"] = str(exe_path)
                     self._context = await self._pw.chromium.launch_persistent_context(**kwargs)
                     self._active_browser = choice or "chromium"
                     break
@@ -188,7 +162,7 @@ class BrowserSessionManager:
                     continue
             if self._context is None:
                 raise RuntimeError(
-                    f"Could not launch Chrome/Edge/Brave/Chromium for Pulse browser: {launch_err}"
+                    f"Could not launch browser '{browser or 'default'}': {launch_err}"
                 )
 
         pages = self._context.pages
@@ -359,8 +333,8 @@ def register_browser_tools(
         ToolSpec(
             name="browser_navigate",
             description=(
-                "Open a URL in Pulse's dedicated browser (brave, chrome, or edge) "
-                "and return numbered elements."
+                "Open a URL in Pulse's dedicated browser (auto-detects any installed "
+                "Chromium browser like Brave, Chrome, Edge, Vivaldi, Opera) and return elements."
             ),
             parameters={
                 "type": "object",
@@ -368,8 +342,7 @@ def register_browser_tools(
                     "url": {"type": "string", "description": "Website URL."},
                     "browser": {
                         "type": "string",
-                        "enum": ["brave", "chrome", "edge"],
-                        "description": "Which browser to use if specified by the user.",
+                        "description": "Any installed Chromium browser name if specified by user.",
                     },
                 },
                 "required": ["url"],
