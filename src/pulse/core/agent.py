@@ -49,6 +49,7 @@ from pulse.tools.system_control import register_system_control_tools
 from pulse.tools.ui_automation import register_ui_tools
 from pulse.tools.vision import register_vision_tools
 from pulse.tools.web_search import register_web_tools
+from pulse.tools.window_manager import register_window_manager_tools
 from pulse.tools.windows_os import register_windows_tools
 
 
@@ -66,6 +67,7 @@ def build_default_registry(
     register_web_tools(registry, http_client, vault, policy)
     register_filesystem_tools(registry, policy)
     register_windows_tools(registry, policy)
+    register_window_manager_tools(registry, policy)
     register_system_control_tools(registry, policy)
     register_media_control_tools(registry, http_client, vault, providers_cfg, policy)
     register_vision_tools(registry, http_client, vault, providers_cfg, policy)
@@ -91,7 +93,8 @@ _TOOL_HINT_RE = re.compile(
     r"reboot|play|pause|next|previous|skip|ad|ads|intro|recap|forward|backward|rewind|"
     r"seek|fullscreen|caption|subtitle|episode|series|movie|video|netflix|prime|hotstar|"
     r"song|music|media|look|see|showing|popup|dialog|button|verify|stuck|error|antigravity|"
-    r"2025|2026|2027)\b"
+    r"minimize|maximize|restore|close|switch|snap|scroll|zoom|refresh|reload|escape|esc|"
+    r"back|photo|image|picture|undo|redo|select all|screenshot|desktop|2025|2026|2027)\b"
     r"|https?://|~/|[a-z]:\\|\.(?:txt|md|py|pdf|docx|json|csv)\b)"
 )
 

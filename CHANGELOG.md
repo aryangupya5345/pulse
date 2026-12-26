@@ -2,6 +2,12 @@
 
 All notable changes to **Pulse** are documented in this file.
 
+## [1.4.0] - 2026-12-21
+
+### Added
+- **Everyday PC & Window Manager (`src/pulse/tools/window_manager.py`):** Instant `window_action` tool covering `list_windows`, `minimize`/`maximize`/`restore`/`focus`/`close`/`snap_left`/`snap_right`, `minimize_all`, browser tab controls (`new_tab`, `close_tab`, `reopen_tab`, `next_tab`, `prev_tab`, `refresh`, `go_back`, `go_forward`, `address_bar`, `find_on_page`), scrolling, zooming, `press_escape` (close photos/popups), `undo`/`redo`/`select_all`/`save`, `switch_app`, `task_view`, and `screenshot_save`.
+- **Universal Visual Clicking Hint:** Updated `screen_click_visual` and persona to handle clicking any visible text, link, image, WhatsApp photo thumbnail, or close button in any open browser or app.
+
 ## [1.3.0] - 2026-12-21
 
 ### Added

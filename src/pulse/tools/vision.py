@@ -315,8 +315,9 @@ def register_vision_tools(
         ToolSpec(
             name="screen_click_visual",
             description=(
-                "Find any visible button, chat, link, icon, or 'Skip Ad' button on screen "
-                "using vision and click it directly."
+                "Find and click ANY visible text, link, image, photo thumbnail (e.g., WhatsApp "
+                "photo or close X button), icon, chat, or 'Skip Ad' button on screen — works "
+                "in ANY open browser (Brave, Chrome, Edge) or desktop app."
             ),
             parameters={
                 "type": "object",
