@@ -13,9 +13,9 @@ from typing import Any
 
 import httpx
 
-from pulse.config import ProviderKind, ProvidersConfig
+from pulse.config import ProvidersConfig
 from pulse.security.policy import ActionTier, PolicyDecision, PolicyEngine
-from pulse.security.vault import SecretVault
+from pulse.security.vault import SecretVault, resolve_gemini_keys
 from pulse.tools.registry import ToolRegistry, ToolSpec
 
 _JSON_BLOCK_RE = re.compile(r"\{[\s\S]*\}")
@@ -115,14 +115,6 @@ def click_screen_pixel_sync(
             time.sleep(0.07)
 
 
-def _resolve_gemini_keys(vault: SecretVault, providers_cfg: ProvidersConfig) -> list[str]:
-    for spec in providers_cfg.sorted_enabled():
-        if spec.kind == ProviderKind.GEMINI:
-            return [secret for _, secret in vault.resolve_provider_keys(spec)]
-    key = vault.get_secret("gemini")
-    return [key] if key else []
-
-
 async def ask_gemini_vision(
     http_client: httpx.AsyncClient,
     vault: SecretVault,
@@ -131,7 +123,7 @@ async def ask_gemini_vision(
     prompt: str,
 ) -> str:
     """Analyze a single JPEG screenshot using Gemini 2.5 Flash (thinkingBudget=0)."""
-    keys = _resolve_gemini_keys(vault, providers_cfg)
+    keys = resolve_gemini_keys(vault, providers_cfg)
     if not keys:
         raise RuntimeError("No Gemini API key configured for vision (`pulse vault set gemini`).")
 

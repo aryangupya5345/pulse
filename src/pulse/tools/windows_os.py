@@ -6,6 +6,7 @@ import asyncio
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -45,8 +46,18 @@ def _normalize_app_query(name: str) -> str:
     return " ".join(tokens) if tokens else name.strip().lower()
 
 
-def discover_registry_app_paths() -> dict[str, Path]:
-    """Dynamically discover installed executables via Windows App Paths registry."""
+_APP_CACHE_TTL_S = 60.0
+_reg_cache: tuple[float, dict[str, Path]] | None = None
+_start_menu_cache: tuple[float, dict[str, Path]] | None = None
+
+
+def discover_registry_app_paths(*, refresh: bool = False) -> dict[str, Path]:
+    """Dynamically discover installed executables via Windows App Paths registry (60s TTL)."""
+    global _reg_cache
+    now = time.monotonic()
+    if not refresh and _reg_cache is not None and _reg_cache[0] > now:
+        return dict(_reg_cache[1])
+
     import winreg
 
     found: dict[str, Path] = {}
@@ -72,7 +83,8 @@ def discover_registry_app_paths() -> dict[str, Path]:
                         continue
         except OSError:
             continue
-    return found
+    _reg_cache = (now + _APP_CACHE_TTL_S, found)
+    return dict(found)
 
 
 def discover_app_executable(name: str) -> Path | None:
@@ -96,8 +108,13 @@ def discover_app_executable(name: str) -> Path | None:
     return None
 
 
-def discover_start_menu_apps() -> dict[str, Path]:
-    """Scan Windows Start Menu directories for .lnk shortcuts."""
+def discover_start_menu_apps(*, refresh: bool = False) -> dict[str, Path]:
+    """Scan Windows Start Menu directories for .lnk shortcuts (60s TTL cache)."""
+    global _start_menu_cache
+    now = time.monotonic()
+    if not refresh and _start_menu_cache is not None and _start_menu_cache[0] > now:
+        return dict(_start_menu_cache[1])
+
     roots = [
         Path(os.environ.get("APPDATA", ""))
         / "Microsoft"
@@ -117,7 +134,8 @@ def discover_start_menu_apps() -> dict[str, Path]:
         for lnk in root.rglob("*.lnk"):
             key = lnk.stem.lower()
             apps.setdefault(key, lnk)
-    return apps
+    _start_menu_cache = (now + _APP_CACHE_TTL_S, apps)
+    return dict(apps)
 
 
 def _clipboard_read_sync() -> str:

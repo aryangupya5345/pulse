@@ -264,8 +264,11 @@ class PulseEngine:
             or _needs_tools(decision.sanitized_text)
             or recent_context_needs_tools
         )
-        gemini_tools = self.tools.to_gemini_tools() if use_tools else None
-        openai_tools = self.tools.to_openai_tools() if use_tools else None
+        tool_subset: list[str] | None = None
+        if use_tools and not matched_skills:
+            tool_subset = self.tools.select_for_query(decision.sanitized_text)
+        gemini_tools = self.tools.to_gemini_tools(tool_subset) if use_tools else None
+        openai_tools = self.tools.to_openai_tools(tool_subset) if use_tools else None
         max_steps = self.policy.config.limits.max_tool_steps if use_tools else 1
 
         final_provider = "unknown"

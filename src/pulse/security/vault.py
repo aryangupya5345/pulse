@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 from typing import Protocol
 
 import keyring
 from keyring.errors import PasswordDeleteError
 
-from pulse.config import ProviderSpec, find_project_root
+from pulse.config import ProviderKind, ProvidersConfig, ProviderSpec, find_project_root
 
 SERVICE_NAME = "pulse-agent"
 KNOWN_VAULT_SLOTS = (
@@ -73,36 +74,73 @@ class SecretVault:
         backend: KeyringBackend | None = None,
         dotenv_path: Path | None = None,
         login_index_path: Path | None = None,
+        cache_ttl_s: float = 120.0,
     ) -> None:
         self._backend: KeyringBackend = backend if backend is not None else keyring
         self._dotenv_path = dotenv_path
         self._login_index_path = login_index_path or (
             find_project_root() / "data" / "vault_logins.json"
         )
+        self._cache_ttl_s = cache_ttl_s
+        self._secret_cache: dict[str, tuple[float, str | None]] = {}
+        self._dotenv_sig: tuple[str, int] | None = None
+        self._dotenv_cache: dict[str, str] = {}
+
+    def _get_dotenv_cached(self) -> dict[str, str]:
+        path = self._dotenv_path or (find_project_root() / ".env")
+        if not path.exists():
+            self._dotenv_sig = None
+            self._dotenv_cache = {}
+            return {}
+        sig = (str(path), path.stat().st_mtime_ns)
+        if sig == self._dotenv_sig:
+            return self._dotenv_cache
+        self._dotenv_sig = sig
+        self._dotenv_cache = load_dotenv_map(path)
+        return self._dotenv_cache
+
+    def invalidate_cache(self, name: str | None = None) -> None:
+        """Clear cached vault lookups after mutations or in tests."""
+        if name is None:
+            self._secret_cache.clear()
+        else:
+            self._secret_cache.pop(name.strip(), None)
 
     def set_secret(self, name: str, value: str) -> None:
         """Store a non-empty secret in the OS credential vault."""
         cleaned = value.strip()
         if not cleaned:
             raise ValueError("Secret value cannot be empty.")
-        self._backend.set_password(SERVICE_NAME, name.strip(), cleaned)
+        key = name.strip()
+        self._backend.set_password(SERVICE_NAME, key, cleaned)
+        self._secret_cache[key] = (time.monotonic() + self._cache_ttl_s, cleaned)
 
     def get_secret(self, name: str) -> str | None:
-        """Retrieve a secret from the OS credential vault, or None if missing."""
+        """Retrieve a secret from the OS credential vault (TTL-cached in memory)."""
+        key = name.strip()
+        now = time.monotonic()
+        cached = self._secret_cache.get(key)
+        if cached is not None and cached[0] > now:
+            return cached[1]
         try:
-            value = self._backend.get_password(SERVICE_NAME, name.strip())
+            value = self._backend.get_password(SERVICE_NAME, key)
         except Exception:
             return None
-        return value.strip() if value and value.strip() else None
+        result = value.strip() if value and value.strip() else None
+        self._secret_cache[key] = (now + self._cache_ttl_s, result)
+        return result
 
     def delete_secret(self, name: str) -> bool:
         """Delete a stored secret. Returns True if removed, False if absent."""
+        key = name.strip()
         try:
-            self._backend.delete_password(SERVICE_NAME, name.strip())
+            self._backend.delete_password(SERVICE_NAME, key)
         except PasswordDeleteError:
+            self._secret_cache[key] = (time.monotonic() + self._cache_ttl_s, None)
             return False
         except Exception:
             return False
+        self._secret_cache[key] = (time.monotonic() + self._cache_ttl_s, None)
         return True
 
     def list_configured_slots(
@@ -127,7 +165,7 @@ class SecretVault:
         """
         resolved: list[tuple[str, str]] = []
         seen_values: set[str] = set()
-        dotenv_vals = load_dotenv_map(self._dotenv_path)
+        dotenv_vals = self._get_dotenv_cached()
 
         def add_candidate(label: str, raw: str | None) -> None:
             if not raw:
@@ -205,3 +243,12 @@ class SecretVault:
             if creds is not None:
                 out[site] = creds[0]
         return out
+
+
+def resolve_gemini_keys(vault: SecretVault, providers_cfg: ProvidersConfig) -> list[str]:
+    """Return deduplicated Gemini API keys from providers_cfg or default vault/env."""
+    for spec in providers_cfg.sorted_enabled():
+        if spec.kind == ProviderKind.GEMINI:
+            return [secret for _, secret in vault.resolve_provider_keys(spec)]
+    fallback = vault.get_secret("gemini") or os.getenv("GEMINI_API_KEY")
+    return [fallback] if fallback else []

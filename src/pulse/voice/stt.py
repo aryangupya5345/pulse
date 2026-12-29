@@ -15,8 +15,8 @@ from typing import Any
 import httpx
 from pydantic import BaseModel
 
-from pulse.config import ProviderKind, ProvidersConfig, VoiceConfig
-from pulse.security.vault import SecretVault
+from pulse.config import ProvidersConfig, VoiceConfig
+from pulse.security.vault import SecretVault, resolve_gemini_keys
 
 
 class STTResult(BaseModel):
@@ -126,11 +126,7 @@ class IndianAccentSTT:
         raise RuntimeError(f"Voice transcription failed ({detail}).")
 
     def _resolve_gemini_keys(self) -> list[str]:
-        for spec in self._providers_cfg.sorted_enabled():
-            if spec.kind == ProviderKind.GEMINI:
-                return [secret for _, secret in self._vault.resolve_provider_keys(spec)]
-        key = self._vault.get_secret("gemini") or os.getenv("GEMINI_API_KEY")
-        return [key] if key else []
+        return resolve_gemini_keys(self._vault, self._providers_cfg)
 
     async def _transcribe_deepgram(self, wav_bytes: bytes, api_key: str) -> str:
         resp = await self._client.post(

@@ -61,8 +61,19 @@ def resample_pcm16(
     return out
 
 
+_RATE_CACHE_TTL_S = 15.0
+_in_rate_cache: dict[tuple[int | str | None, int], tuple[float, int]] = {}
+_out_rate_cache: dict[int, tuple[float, int]] = {}
+
+
 def resolve_input_rate(device: int | str | None = None, preferred_rate: int = 16000) -> int:
-    """Return preferred_rate if supported by input device, else device default rate."""
+    """Return preferred_rate if supported by input device, else device default (15s TTL)."""
+    key = (device, preferred_rate)
+    now = time.monotonic()
+    cached = _in_rate_cache.get(key)
+    if cached is not None and cached[0] > now:
+        return cached[1]
+    resolved = preferred_rate
     try:
         import sounddevice as sd
 
@@ -70,31 +81,38 @@ def resolve_input_rate(device: int | str | None = None, preferred_rate: int = 16
             sd.check_input_settings(
                 device=device, samplerate=preferred_rate, channels=1, dtype="int16"
             )
-            return preferred_rate
+            resolved = preferred_rate
         except Exception:
             dev_info = sd.query_devices(device=device, kind="input")
             if isinstance(dev_info, dict) and "default_samplerate" in dev_info:
-                return int(float(dev_info["default_samplerate"]))
+                resolved = int(float(dev_info["default_samplerate"]))
     except Exception:
         pass
-    return preferred_rate
+    _in_rate_cache[key] = (now + _RATE_CACHE_TTL_S, resolved)
+    return resolved
 
 
 def resolve_output_rate(preferred_rate: int = 24000) -> int:
-    """Return preferred_rate if supported by default speaker/Bluetooth, else device default."""
+    """Return preferred_rate if supported by default speaker/Bluetooth, else default (15s TTL)."""
+    now = time.monotonic()
+    cached = _out_rate_cache.get(preferred_rate)
+    if cached is not None and cached[0] > now:
+        return cached[1]
+    resolved = preferred_rate
     try:
         import sounddevice as sd
 
         try:
             sd.check_output_settings(samplerate=preferred_rate, channels=1, dtype="int16")
-            return preferred_rate
+            resolved = preferred_rate
         except Exception:
             dev_info = sd.query_devices(kind="output")
             if isinstance(dev_info, dict) and "default_samplerate" in dev_info:
-                return int(float(dev_info["default_samplerate"]))
+                resolved = int(float(dev_info["default_samplerate"]))
     except Exception:
         pass
-    return preferred_rate
+    _out_rate_cache[preferred_rate] = (now + _RATE_CACHE_TTL_S, resolved)
+    return resolved
 
 
 def play_chime(freq_hz: float = 880.0, duration_s: float = 0.065) -> None:

@@ -1,4 +1,4 @@
-"""Hot-reloadable Markdown/YAML skills loader with trigger matching."""
+"""Hot-reloadable Markdown/YAML skills loader with mtime caching and trigger matching."""
 
 from __future__ import annotations
 
@@ -45,21 +45,33 @@ def _parse_skill_file(path: Path) -> SkillDoc | None:
 
 
 class SkillsLoader:
-    """Discovers skills/*/SKILL.md on disk and injects only relevant playbooks."""
+    """Discovers skills/*/SKILL.md with mtime-based caching (hot-reloads automatically)."""
 
     def __init__(self, skills_dir: Path | None = None) -> None:
         self.skills_dir = skills_dir or (find_project_root() / "skills")
+        self._cache_sig: tuple[tuple[str, int], ...] | None = None
+        self._cache_docs: list[SkillDoc] = []
 
     def list_skills(self) -> list[SkillDoc]:
-        """Load all SKILL.md playbooks from skills_dir."""
+        """Load all SKILL.md playbooks, returning cached docs when unchanged on disk."""
         if not self.skills_dir.exists():
+            self._cache_sig = ()
+            self._cache_docs = []
             return []
+
+        skill_files = sorted(self.skills_dir.glob("*/SKILL.md"))
+        sig = tuple((str(p), p.stat().st_mtime_ns) for p in skill_files)
+        if sig == self._cache_sig:
+            return list(self._cache_docs)
+
         found: list[SkillDoc] = []
-        for skill_file in sorted(self.skills_dir.glob("*/SKILL.md")):
+        for skill_file in skill_files:
             doc = _parse_skill_file(skill_file)
             if doc is not None:
                 found.append(doc)
-        return found
+        self._cache_sig = sig
+        self._cache_docs = found
+        return list(found)
 
     def match_for_query(self, query: str, max_skills: int = 2) -> list[SkillDoc]:
         """Return up to max_skills whose trigger phrases appear in query."""

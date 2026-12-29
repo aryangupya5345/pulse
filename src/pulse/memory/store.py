@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import re
-import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
 from pydantic import BaseModel
 
 from pulse.config import find_project_root
+from pulse.core.db import connect_sqlite
 from pulse.core.schemas import ChatMessage
 
 
@@ -39,7 +39,7 @@ class MemoryStore:
         self._init_schema()
 
     def _init_schema(self) -> None:
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_sqlite(self.db_path) as conn:
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS chat_messages (
@@ -79,7 +79,7 @@ class MemoryStore:
     ) -> None:
         """Persist a completed user + assistant turn to SQLite + FTS5."""
         now = datetime.now(UTC).isoformat()
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_sqlite(self.db_path) as conn:
             conn.execute(
                 """
                 INSERT INTO chat_messages (session_id, channel, role, content, timestamp)
@@ -98,7 +98,7 @@ class MemoryStore:
 
     def load_recent(self, session_id: str, limit: int = 24) -> list[ChatMessage]:
         """Load the most recent messages for a session in chronological order."""
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_sqlite(self.db_path) as conn:
             rows = conn.execute(
                 """
                 SELECT role, content, timestamp
@@ -126,7 +126,7 @@ class MemoryStore:
         q = _fts_query(query)
         if not q:
             return []
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_sqlite(self.db_path) as conn:
             rows = conn.execute(
                 """
                 SELECT m.session_id, m.role, m.content
@@ -146,7 +146,7 @@ class MemoryStore:
         clean_val = value.strip()
         clean_cat = category.strip().lower() or "general"
         now = datetime.now(UTC).isoformat()
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_sqlite(self.db_path) as conn:
             conn.execute(
                 """
                 INSERT INTO memory_facts (key, value, category, updated_at)
@@ -169,7 +169,7 @@ class MemoryStore:
     def recall_facts(self, query: str = "", limit: int = 8) -> list[MemoryFact]:
         """Search remembered facts via FTS5, or return most recent facts if query empty."""
         q = _fts_query(query)
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_sqlite(self.db_path) as conn:
             if not q:
                 rows = conn.execute(
                     """
@@ -200,7 +200,7 @@ class MemoryStore:
     def forget_fact(self, key: str) -> bool:
         """Remove a remembered fact by key."""
         clean_key = key.strip().lower()
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_sqlite(self.db_path) as conn:
             cur = conn.execute("DELETE FROM memory_facts WHERE key = ?", (clean_key,))
             conn.execute("DELETE FROM memory_facts_fts WHERE key = ?", (clean_key,))
             conn.commit()

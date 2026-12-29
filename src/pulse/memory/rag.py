@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import re
-import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
 from pydantic import BaseModel
 
 from pulse.config import find_project_root
+from pulse.core.db import connect_sqlite
 from pulse.security.policy import PolicyEngine
 
 _SUPPORTED_EXTS = {".txt", ".md", ".py", ".json", ".yaml", ".yml", ".csv", ".pdf", ".docx"}
@@ -79,7 +79,7 @@ class LocalRagIndex:
         self._init_schema()
 
     def _init_schema(self) -> None:
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_sqlite(self.db_path) as conn:
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS rag_files (
@@ -125,7 +125,7 @@ class LocalRagIndex:
         total_chunks = 0
         now = datetime.now(UTC).isoformat()
 
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_sqlite(self.db_path) as conn:
             existing = {
                 str(r[0]): (str(r[1]), int(r[2]))
                 for r in conn.execute("SELECT path, sha256, chunk_count FROM rag_files").fetchall()
@@ -195,7 +195,7 @@ class LocalRagIndex:
         if not tokens:
             return []
         fts_expr = " OR ".join(tokens[:12])
-        with sqlite3.connect(self.db_path) as conn:
+        with connect_sqlite(self.db_path) as conn:
             rows = conn.execute(
                 """
                 SELECT c.path, c.chunk_index, c.content

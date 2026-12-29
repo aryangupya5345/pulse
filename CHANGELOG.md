@@ -2,6 +2,15 @@
 
 All notable changes to **Pulse** are documented in this file.
 
+## [1.5.0] - 2026-12-29
+
+### Performance & Optimization
+- **Domain-Scoped Tool Routing (`src/pulse/tools/registry.py`, `agent.py`):** Sends only matched tool domains (typically 3–8 schemas instead of all ~30), significantly reducing prompt tokens, Gemini TTFT latency, and mis-selected tools.
+- **Expanded Sub-30ms Zero-LLM Tier 0 (`src/pulse/core/tier0.py`):** Direct instant execution (zero API call) for single-intent volume, brightness, dark/light mode, lock screen, media playback (±10s, pause/resume, fullscreen, captions, next episode), window/tab/scroll/zoom actions, close photo, and screenshot. Updated `help` banner to use dynamic `__version__`.
+- **SQLite WAL Mode (`src/pulse/core/db.py`):** Shared `connect_sqlite()` helper enabling `WAL`, `synchronous=NORMAL`, and `busy_timeout=5000` across `AuditLogger`, `MemoryStore`, and `LocalRagIndex`.
+- **TTL & mtime Caches:** Added in-memory caching to `SecretVault` (120s TTL + mtime `.env` cache, invalidated on mutation), `windows_os.py` (60s App Paths & Start Menu cache), `SkillsLoader` (mtime hot-reload cache), and `voice/audio.py` (15s audio device rate cache).
+- **Deduplication & Hygiene:** Shared `resolve_gemini_keys()` across `stt.py` and `vision.py`, removed unused `pynput.*` mypy override note in `pyproject.toml`, and refreshed `README.md`.
+
 ## [1.4.0] - 2026-12-21
 
 ### Added

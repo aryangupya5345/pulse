@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -11,6 +10,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from pulse.config import find_project_root
+from pulse.core.db import connect_sqlite
 from pulse.security.privacy import PrivacyGuard
 
 
@@ -43,7 +43,7 @@ class AuditLogger:
         self._init_db()
 
     def _init_db(self) -> None:
-        with sqlite3.connect(self._db_path) as conn:
+        with connect_sqlite(self._db_path) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS audit_logs (
@@ -76,7 +76,7 @@ class AuditLogger:
         with self._jsonl_path.open("a", encoding="utf-8") as fh:
             fh.write(line)
 
-        with sqlite3.connect(self._db_path) as conn:
+        with connect_sqlite(self._db_path) as conn:
             conn.execute(
                 """
                 INSERT INTO audit_logs (
@@ -101,7 +101,7 @@ class AuditLogger:
 
     def recent(self, limit: int = 20) -> list[AuditEntry]:
         """Return most recent audit entries from SQLite."""
-        with sqlite3.connect(self._db_path) as conn:
+        with connect_sqlite(self._db_path) as conn:
             rows = conn.execute(
                 """
                 SELECT timestamp, session_id, channel, tool_name, tier,
