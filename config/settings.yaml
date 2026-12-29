@@ -28,6 +28,13 @@ voice:
   input_device: null              # Optional device index or name from `pulse audio-devices`
   sample_rate: 16000
   vad_min_rms: 0.0008
+  far_field_vad_min_rms: 0.00055
+  media_vad_min_rms: 0.0022
+  media_peak_threshold: 0.015
+  media_local_cmd_confidence: 0.86
+  far_field_agc: true
+  media_echo_suppression: true
+  gossip_filter: true
   fast_silence_duration_ms: 480
   silence_duration_ms: 750
   max_record_seconds: 15.0

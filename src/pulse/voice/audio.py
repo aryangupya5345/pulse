@@ -23,6 +23,7 @@ class RecordingResult:
     peak_rms: float
     noise_floor: float
     device_rate: int
+    media_playing: bool = False
 
 
 def encode_wav_bytes(samples_int16: np.ndarray[Any, Any], sample_rate: int = 16000) -> bytes:
@@ -257,14 +258,21 @@ def record_utterance_vad_detailed_sync(
     device: int | str | None = None,
     sample_rate: int = 16000,
     min_rms_threshold: float = 0.0025,
+    far_field_min_rms: float = 0.00055,
+    media_min_rms: float = 0.0022,
+    media_peak_threshold: float = 0.015,
+    enable_agc: bool = True,
+    enable_bandpass: bool = True,
     silence_duration_ms: int = 750,
     fast_silence_duration_ms: int | None = None,
     max_record_s: float = 15.0,
     no_speech_timeout_s: float = 6.0,
     stop_event: threading.Event | None = None,
 ) -> RecordingResult:
-    """Record speech with adaptive RMS VAD and device-rate resampling + diagnostics."""
+    """Record speech with media-aware adaptive VAD, voice-band filtering, and far-field AGC."""
     import sounddevice as sd
+
+    from pulse.voice.audio_dsp import enhance_speech_pcm16, get_speaker_output_peak
 
     in_rate = resolve_input_rate(device, sample_rate)
     block_ms = 50
@@ -286,6 +294,9 @@ def record_utterance_vad_detailed_sync(
     silent_blocks = 0
     peak_rms = 0.0
     noise_floor = 0.0
+    media_active = get_speaker_output_peak() >= media_peak_threshold
+    saw_media = media_active
+    block_idx = 0
     t_start = time.monotonic()
 
     with sd.InputStream(
@@ -303,12 +314,20 @@ def record_utterance_vad_detailed_sync(
                     peak_rms=peak_rms,
                     noise_floor=noise_floor,
                     device_rate=in_rate,
+                    media_playing=saw_media,
                 )
 
             chunk, _overflow = stream.read(block_size)
             mono = chunk[:, 0].copy()
             rms = compute_rms(mono)
             peak_rms = max(peak_rms, rms)
+            block_idx += 1
+
+            # Poll Windows speaker output peak every ~150ms (cached, <0.3ms).
+            if block_idx % 3 == 0:
+                media_active = get_speaker_output_peak() >= media_peak_threshold
+                if media_active:
+                    saw_media = True
 
             if len(noise_samples) < 2:
                 noise_samples.append(rms)
@@ -316,7 +335,11 @@ def record_utterance_vad_detailed_sync(
                 continue
 
             noise_floor = sum(noise_samples) / len(noise_samples)
-            threshold = max(min_rms_threshold, min(noise_floor * 2.6, 0.04))
+            if media_active:
+                threshold = max(media_min_rms, min(noise_floor * 3.0, 0.05))
+            else:
+                base_floor = min(min_rms_threshold, far_field_min_rms)
+                threshold = max(base_floor, min(noise_floor * 2.5, 0.04))
 
             if not speech_started:
                 ring_pre.append(mono)
@@ -348,20 +371,37 @@ def record_utterance_vad_detailed_sync(
 
     if not captured:
         return RecordingResult(
-            wav_bytes=None, peak_rms=peak_rms, noise_floor=noise_floor, device_rate=in_rate
+            wav_bytes=None,
+            peak_rms=peak_rms,
+            noise_floor=noise_floor,
+            device_rate=in_rate,
+            media_playing=saw_media,
         )
     full = np.concatenate(captured)
     if in_rate != sample_rate:
         full = resample_pcm16(full, in_rate, sample_rate)
     if len(full) < int(sample_rate * 0.22):
         return RecordingResult(
-            wav_bytes=None, peak_rms=peak_rms, noise_floor=noise_floor, device_rate=in_rate
+            wav_bytes=None,
+            peak_rms=peak_rms,
+            noise_floor=noise_floor,
+            device_rate=in_rate,
+            media_playing=saw_media,
+        )
+    if enable_agc or enable_bandpass:
+        full = enhance_speech_pcm16(
+            full,
+            sample_rate=sample_rate,
+            media_playing=saw_media,
+            enable_agc=enable_agc,
+            enable_bandpass=enable_bandpass,
         )
     return RecordingResult(
         wav_bytes=encode_wav_bytes(full, sample_rate=sample_rate),
         peak_rms=peak_rms,
         noise_floor=noise_floor,
         device_rate=in_rate,
+        media_playing=saw_media,
     )
 
 
@@ -404,18 +444,28 @@ async def record_utterance_vad_detailed(
     device: int | str | None = None,
     sample_rate: int = 16000,
     min_rms_threshold: float = 0.0025,
+    far_field_min_rms: float = 0.00055,
+    media_min_rms: float = 0.0022,
+    media_peak_threshold: float = 0.015,
+    enable_agc: bool = True,
+    enable_bandpass: bool = True,
     silence_duration_ms: int = 750,
     fast_silence_duration_ms: int | None = None,
     max_record_s: float = 15.0,
     no_speech_timeout_s: float = 6.0,
     stop_event: threading.Event | None = None,
 ) -> RecordingResult:
-    """Async wrapper returning RecordingResult with peak RMS diagnostics."""
+    """Async wrapper returning RecordingResult with peak RMS & media diagnostics."""
     return await asyncio.to_thread(
         record_utterance_vad_detailed_sync,
         device=device,
         sample_rate=sample_rate,
         min_rms_threshold=min_rms_threshold,
+        far_field_min_rms=far_field_min_rms,
+        media_min_rms=media_min_rms,
+        media_peak_threshold=media_peak_threshold,
+        enable_agc=enable_agc,
+        enable_bandpass=enable_bandpass,
         silence_duration_ms=silence_duration_ms,
         fast_silence_duration_ms=fast_silence_duration_ms,
         max_record_s=max_record_s,

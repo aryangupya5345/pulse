@@ -52,7 +52,13 @@ class IndianAccentSTT:
         self._cfg = voice_cfg
         self._providers_cfg = providers_cfg or ProvidersConfig()
 
-    async def transcribe(self, wav_bytes: bytes) -> STTResult:
+    async def transcribe(
+        self,
+        wav_bytes: bytes,
+        *,
+        media_playing: bool = False,
+        gossip_filter: bool = False,
+    ) -> STTResult:
         """Transcribe WAV audio through the Indian-accent STT waterfall."""
         t0 = time.perf_counter()
         errors: list[str] = []
@@ -103,7 +109,12 @@ class IndianAccentSTT:
         gem_keys = self._resolve_gemini_keys()
         for gem_key in gem_keys:
             try:
-                text = await self._transcribe_gemini(wav_bytes, gem_key)
+                text = await self._transcribe_gemini(
+                    wav_bytes,
+                    gem_key,
+                    media_playing=media_playing,
+                    gossip_filter=gossip_filter,
+                )
                 if text:
                     return STTResult(
                         text=text,
@@ -167,9 +178,27 @@ class IndianAccentSTT:
         resp.raise_for_status()
         return str(resp.json().get("text", "")).strip()
 
-    async def _transcribe_gemini(self, wav_bytes: bytes, api_key: str) -> str:
+    async def _transcribe_gemini(
+        self,
+        wav_bytes: bytes,
+        api_key: str,
+        *,
+        media_playing: bool = False,
+        gossip_filter: bool = False,
+    ) -> str:
         b64 = base64.b64encode(wav_bytes).decode("ascii")
         vocab_hint = ", ".join(self._cfg.custom_vocab)
+        instruction = (
+            "Transcribe Indian English/Hinglish verbatim. "
+            f"Terms: {vocab_hint}. Plain text only; empty if noise."
+        )
+        if gossip_filter or media_playing:
+            instruction += (
+                " Output ONLY [IGNORE] if the audio is music lyrics, video/TV dialogue, "
+                "or casual side conversation/gossip between people NOT giving a command "
+                "or asking a question to an AI assistant. Never ignore real commands "
+                "(open, search, type, click, play, pause, minimize, volume, scroll, etc.)."
+            )
         last_err: Exception | None = None
         # Prefer gemini-3.5-flash-lite (fastest verified audio STT) with 2.5-flash fallback.
         for model in ("gemini-3.5-flash-lite", "gemini-2.5-flash"):
@@ -181,12 +210,7 @@ class IndianAccentSTT:
                     {
                         "role": "user",
                         "parts": [
-                            {
-                                "text": (
-                                    "Transcribe Indian English/Hinglish verbatim. "
-                                    f"Terms: {vocab_hint}. Plain text only; empty if noise."
-                                )
-                            },
+                            {"text": instruction},
                             {"inlineData": {"mimeType": "audio/wav", "data": b64}},
                         ],
                     }

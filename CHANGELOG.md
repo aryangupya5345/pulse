@@ -2,6 +2,23 @@
 
 All notable changes to **Pulse** are documented in this file.
 
+## [1.7.0] - 2026-12-29
+
+### Added & Optimized (Media/Far-Field Voice, Gossip Filter, Universal Context Actions)
+- **Media-Aware Voice DSP & Far-Field AGC (`src/pulse/voice/audio_dsp.py`, `audio.py`):**
+  - Live Windows speaker render peak detection via CoreAudio `IAudioMeterInformation` (cached 80 ms, `<0.3 ms`).
+  - Automatically tightens VAD threshold (`media_vad_min_rms: 0.0022`) and `local_cmd` confidence (`0.86`) when music/video is playing, while lowering quiet-room threshold (`far_field_vad_min_rms: 0.00055`) for long-distance commands.
+  - Smooth FFT voice-band bandpass filter (`155–3800 Hz` during media, `110–4200 Hz` quiet) + active-frame RMS AGC with soft `tanh` limiter (up to `18x` boost for quiet far-field speech without amplifying dead silence).
+- **Automatic Command vs Gossip / Side-Talk Detection (`src/pulse/core/intent_gate.py`, `stt.py`, `voice_channel.py`):**
+  - Instant 0 ms deterministic gate separating PC commands, active follow-ups, and English/Hinglish side conversation (`bhai`, `bro`, `yaar`, `mummy`, narrative talk, rambling movie dialogue).
+  - Zero-extra-latency `[IGNORE]` tagging inside the single Gemini STT call to silently drop music lyrics, TV dialogue, and background gossip without replying or interrupting.
+- **Universal Context-Aware Search & Zero-Clipboard Typing (`src/pulse/tools/context_actions.py`, `tier0.py`, `agent.py`):**
+  - `<0.5 ms` foreground app detection injected into agent prompts and used directly by Tier 0.
+  - `search <query>` detects whatever app is focused (YouTube `/`, WhatsApp contacts `Ctrl+F`, Telegram/Discord/Slack/Teams, Spotify, Netflix/Prime/Hotstar, VS Code/Antigravity/Cursor `Ctrl+Shift+F`, File Explorer `Ctrl+E`, browser `Ctrl+L`, or `Ctrl+F` fallback for every other app).
+  - `search <query> in another tab` opens a new browser tab and searches Google.
+  - `search <query> in chat` searches messages inside the active chat (`Ctrl+Shift+F` in WhatsApp Desktop, `Ctrl+F` elsewhere).
+  - `type <text>` types directly via zero-clipboard Win32 `SendInput` (`KEYEVENTF_UNICODE`) into any focused input including password/app-lock screens, automatically redacting console/TTS output on sensitive titles.
+
 ## [1.6.0] - 2026-12-29
 
 ### Performance (Siri-Speed Voice & Direct Launch)

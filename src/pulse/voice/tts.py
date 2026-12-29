@@ -56,6 +56,8 @@ COMMON_TTS_PHRASES: tuple[str, ...] = (
     "Redone.",
     "Saved.",
     "Skipped.",
+    "Searched.",
+    "Typed.",
     "Yes?",
     "Okay.",
     "Ready.",

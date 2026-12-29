@@ -38,6 +38,7 @@ from pulse.security.policy import PolicyEngine, load_permissions
 from pulse.security.privacy import PrivacyGuard
 from pulse.security.vault import SecretVault
 from pulse.tools.browser import register_browser_tools
+from pulse.tools.context_actions import get_foreground_context, register_context_tools
 from pulse.tools.filesystem import register_filesystem_tools
 from pulse.tools.media_control import register_media_control_tools
 from pulse.tools.memory_tools import register_memory_tools
@@ -67,6 +68,7 @@ def build_default_registry(
     register_web_tools(registry, http_client, vault, policy)
     register_filesystem_tools(registry, policy)
     register_windows_tools(registry, policy)
+    register_context_tools(registry, policy)
     register_window_manager_tools(registry, policy)
     register_system_control_tools(registry, policy)
     register_media_control_tools(registry, http_client, vault, providers_cfg, policy)
@@ -450,6 +452,9 @@ class PulseEngine:
 
     def _build_turn_prompt(self, matched_skills: list[SkillDoc]) -> str:
         sections = [self.system_prompt]
+        ctx = get_foreground_context()
+        if ctx.title or ctx.process_name:
+            sections.append(f"Active Foreground Window: {ctx.summary()}")
         facts = self.memory.recall_facts("", limit=4)
         if facts:
             fact_lines = "\n".join(f"- {f.key}: {f.value}" for f in facts)

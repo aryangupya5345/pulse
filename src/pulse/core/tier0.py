@@ -66,6 +66,27 @@ _OPEN_APP_RE = re.compile(
     r"^(?:open|launch|start)\s+(?:the\s+)?([a-z0-9 .+\-]{2,36})$",
     re.IGNORECASE,
 )
+_SEARCH_NEW_TAB_RE = re.compile(
+    r"^search(?:\s+for)?\s+(.+?)\s+(?:in\s+(?:a\s+|an\s+)?(?:new|another)\s+tab|new\s+tab)$",
+    re.IGNORECASE,
+)
+_SEARCH_IN_CHAT_RE = re.compile(
+    r"^(?:search(?:\s+for)?\s+(.+?)\s+(?:in|inside)\s+(?:this\s+|the\s+)?chat"
+    r"|search\s+(?:in|inside)\s+(?:this\s+|the\s+)?chat\s+(?:for\s+)?(.+?))$",
+    re.IGNORECASE,
+)
+_SEARCH_AUTO_RE = re.compile(
+    r"^search(?:\s+for)?\s+(.+)$",
+    re.IGNORECASE,
+)
+_TYPE_RAW_RE = re.compile(
+    r"^(?:(?:hey|ok|okay)\s+pulse[,:\s]+|please\s+)?type\s+(.+?)"
+    r"(\s+and\s+(?:press|hit)?\s*enter)?\s*$",
+    re.IGNORECASE,
+)
+_SEARCH_COMPOUND_RE = re.compile(
+    r"\b(?:and\s+(?:play|open|click|watch|send|type))\b", re.IGNORECASE
+)
 _DOMAIN_RE = re.compile(r"^[a-z0-9][a-z0-9\-]*(?:\.[a-z0-9\-]+)+$", re.IGNORECASE)
 _GENERIC_WINDOW_WORDS = frozenset({"", "this", "window", "app", "screen", "it", "this window"})
 _KNOWN_SITES: dict[str, str] = {
@@ -238,6 +259,16 @@ class Tier0Executor:
         norm = self._normalize(cleaned)
         if not norm:
             return None
+
+        # Preserve exact case/characters for direct zero-clipboard typing (passwords/messages/etc.).
+        type_m = _TYPE_RAW_RE.match(_TRAIL_RE.sub("", cleaned))
+        if type_m and not type_m.group(1).strip().lower().startswith(("in ", "into ")):
+            # Leave multi-clause "type hello and click send" to the LLM agent.
+            raw_text = type_m.group(1).strip()
+            if raw_text and " and click " not in raw_text.lower():
+                press_enter = "1" if type_m.group(2) else "0"
+                return f"ctx_type:{press_enter}:{raw_text}"
+
         if _TIME_RE.fullmatch(norm):
             return "time"
         if _DATE_RE.fullmatch(norm):
@@ -261,6 +292,23 @@ class Tier0Executor:
             return f"media:{_DIRECT_MEDIA[norm]}"
         if norm in _DIRECT_WINDOW:
             return f"win:{_DIRECT_WINDOW[norm]}"
+
+        # Universal context-aware search (preserves original query text).
+        stripped_no_prefix = _PREFIX_RE.sub("", _TRAIL_RE.sub("", cleaned)).strip()
+        if not _SEARCH_COMPOUND_RE.search(stripped_no_prefix):
+            nt_m = _SEARCH_NEW_TAB_RE.fullmatch(stripped_no_prefix)
+            if nt_m:
+                return f"ctx_search:new_tab:{nt_m.group(1).strip()}"
+            ic_m = _SEARCH_IN_CHAT_RE.fullmatch(stripped_no_prefix)
+            if ic_m:
+                q_chat = (ic_m.group(1) or ic_m.group(2) or "").strip()
+                if q_chat:
+                    return f"ctx_search:in_chat:{q_chat}"
+            auto_m = _SEARCH_AUTO_RE.fullmatch(stripped_no_prefix)
+            if auto_m:
+                q_auto = auto_m.group(1).strip()
+                if q_auto and not re.search(r"\b(?:the web|web|online|google)\b$", q_auto, re.I):
+                    return f"ctx_search:auto:{q_auto}"
 
         if not _COMPOUND_GUARD_RE.search(norm):
             snap_m = _SNAP_RE.fullmatch(norm)
@@ -350,6 +398,22 @@ class Tier0Executor:
             _, browser, url = command.split(":", 2)
             try:
                 return launch_url_in_browser_sync(url, browser)
+            except Exception as exc:
+                return str(exc)
+        if command.startswith("ctx_search:"):
+            from pulse.tools.context_actions import smart_search_sync
+
+            _, scope, query = command.split(":", 2)
+            try:
+                return smart_search_sync(query, scope=scope)
+            except Exception as exc:
+                return str(exc)
+        if command.startswith("ctx_type:"):
+            from pulse.tools.context_actions import type_direct_sync
+
+            _, enter_flag, raw_text = command.split(":", 2)
+            try:
+                return type_direct_sync(raw_text, press_enter=(enter_flag == "1"))
             except Exception as exc:
                 return str(exc)
         if command.startswith("open_app:"):

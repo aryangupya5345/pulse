@@ -13,6 +13,7 @@ from rich.console import Console
 
 from pulse.config import RuntimeMode
 from pulse.core.agent import PulseEngine
+from pulse.core.intent_gate import IntentVerdict, classify_utterance, strip_ignore_marker
 from pulse.core.schemas import StreamEvent
 from pulse.security.policy import ActionTier
 from pulse.voice.audio import play_chime, record_utterance_vad, record_utterance_vad_detailed
@@ -83,6 +84,10 @@ def short_spoken_for_tier0(command: str, full_reply: str) -> str:
         if "not found" in full_reply.lower() or "could not" in full_reply.lower():
             return full_reply
         return "Opened."
+    if command.startswith("ctx_search:"):
+        return "Searched."
+    if command.startswith("ctx_type:"):
+        return "Typed."
     if command.startswith("win:"):
         parts = command.split(":", 2)
         base = f"win:{parts[1]}"
@@ -198,6 +203,7 @@ class VoiceChannel:
         self.local_cmd = LocalFastCommandRecognizer()
         self._flat_mic_warned = False
         self._warmup_tasks: list[asyncio.Task[Any]] = []
+        self._last_interaction_at = 0.0
 
     async def _preconnect_cloud_tls(self) -> None:
         with contextlib.suppress(Exception):
@@ -235,8 +241,14 @@ class VoiceChannel:
         else:
             reply = await asyncio.to_thread(self.engine.tier0.execute_sync, command)
         exec_ms = (time.perf_counter() - t0) * 1000.0
+        self._last_interaction_at = time.monotonic()
+        display_spoken = (
+            "type [redacted]"
+            if command.startswith("ctx_type:") and "protected field" in reply.lower()
+            else spoken
+        )
         self.console.print(
-            f"[bold green]you ({stt_provider}, {stt_ms:.0f}ms)>[/bold green] {spoken}"
+            f"[bold green]you ({stt_provider}, {stt_ms:.0f}ms)>[/bold green] {display_spoken}"
         )
         self.console.print(
             f"[bold cyan]pulse>[/bold cyan] {reply} [dim](local-tier0, {exec_ms:.0f}ms)[/dim]"
@@ -374,13 +386,19 @@ class VoiceChannel:
             chime_task = asyncio.create_task(asyncio.to_thread(play_chime, 880.0, 0.04))
         self.console.print("[cyan]Listening...[/cyan]")
 
+        vcfg = self.engine.settings.voice
         rec = await record_utterance_vad_detailed(
-            device=self.engine.settings.voice.input_device,
-            sample_rate=self.engine.settings.voice.sample_rate,
-            min_rms_threshold=self.engine.settings.voice.vad_min_rms,
-            silence_duration_ms=self.engine.settings.voice.silence_duration_ms,
-            fast_silence_duration_ms=self.engine.settings.voice.fast_silence_duration_ms,
-            max_record_s=self.engine.settings.voice.max_record_seconds,
+            device=vcfg.input_device,
+            sample_rate=vcfg.sample_rate,
+            min_rms_threshold=vcfg.vad_min_rms,
+            far_field_min_rms=vcfg.far_field_vad_min_rms,
+            media_min_rms=vcfg.media_vad_min_rms,
+            media_peak_threshold=vcfg.media_peak_threshold,
+            enable_agc=vcfg.far_field_agc,
+            enable_bandpass=vcfg.media_echo_suppression,
+            silence_duration_ms=vcfg.silence_duration_ms,
+            fast_silence_duration_ms=vcfg.fast_silence_duration_ms,
+            max_record_s=vcfg.max_record_seconds,
             no_speech_timeout_s=no_speech_timeout_s,
         )
         if chime_task is not None and not chime_task.done():
@@ -397,9 +415,13 @@ class VoiceChannel:
         self._flat_mic_warned = False
         wav = rec.wav_bytes
 
-        # Ultra-fast zero-API local closed-grammar check for unambiguous Tier 0 commands.
+        # Ultra-fast zero-API local closed-grammar check (stricter confidence while media plays).
         if not require_wake:
-            local_hit = await self.local_cmd.match_wav(wav)
+            local_hit = await self.local_cmd.match_wav(
+                wav,
+                media_playing=rec.media_playing,
+                media_min_confidence=vcfg.media_local_cmd_confidence,
+            )
             if local_hit is not None:
                 local_text, _conf, local_ms = local_hit
                 local_tier0 = self.engine.tier0.match(local_text)
@@ -414,17 +436,24 @@ class VoiceChannel:
                         self.console.print("[dim yellow](interrupted — listening)[/dim yellow]")
                     return True, interrupted
 
-        stt_res = await self.stt.transcribe(wav)
-        spoken = stt_res.text.strip()
-        if not spoken:
+        stt_res = await self.stt.transcribe(
+            wav,
+            media_playing=rec.media_playing,
+            gossip_filter=vcfg.gossip_filter,
+        )
+        ignored_by_stt, spoken = strip_ignore_marker(stt_res.text)
+        if ignored_by_stt or not spoken:
+            if ignored_by_stt and stt_res.text.strip():
+                self.console.print("[dim](ignored ambient talk / media audio)[/dim]")
             return False, False
 
         if require_wake:
-            woke, remainder = strip_wake_phrase(spoken, self.engine.settings.voice.wake_phrases)
+            woke, remainder = strip_wake_phrase(spoken, vcfg.wake_phrases)
             if not woke:
                 return False, False
             spoken = remainder
             if not spoken:
+                self._last_interaction_at = time.monotonic()
                 await self.tts.speak("Yes?")
                 return await self.run_once(
                     session_id=session_id,
@@ -433,6 +462,24 @@ class VoiceChannel:
                     no_speech_timeout_s=6.0,
                     play_listen_chime=True,
                 )
+
+        # Automatic command vs gossip / side-conversation gate (instant, 0ms).
+        in_followup = (
+            (time.monotonic() - self._last_interaction_at) <= vcfg.active_followup_seconds
+            if self._last_interaction_at > 0
+            else False
+        )
+        if vcfg.gossip_filter:
+            verdict = classify_utterance(
+                spoken,
+                in_followup_window=in_followup,
+                media_playing=rec.media_playing,
+                wake_phrases=vcfg.wake_phrases,
+                tier0=self.engine.tier0,
+            )
+            if verdict == IntentVerdict.AMBIENT_IGNORE:
+                self.console.print(f"[dim](ignored side-talk: {spoken[:60]})[/dim]")
+                return False, False
 
         # Fast-path Tier 0 even when recognized via cloud STT (runs before TTS, uses cached ack).
         lowered = spoken.lower().strip(".!? ")
@@ -456,6 +503,7 @@ class VoiceChannel:
                 self.console.print("[dim yellow](interrupted — listening)[/dim yellow]")
             return True, interrupted
 
+        self._last_interaction_at = time.monotonic()
         self.console.print(
             f"[bold green]you ({stt_res.provider}, {stt_res.latency_ms:.0f}ms)>[/bold green] "
             f"{spoken}"
@@ -463,6 +511,7 @@ class VoiceChannel:
         interrupted = await self._stream_and_speak(
             spoken, session_id=session_id, mode=mode
         )
+        self._last_interaction_at = time.monotonic()
         if interrupted:
             self.console.print("[dim yellow](interrupted — listening)[/dim yellow]")
         return True, interrupted

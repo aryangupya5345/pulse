@@ -204,13 +204,25 @@ class LocalFastCommandRecognizer:
         """Async wrapper to pre-warm the local command worker in the background."""
         return await asyncio.to_thread(self.warmup_sync)
 
-    def match_wav_sync(self, wav_bytes: bytes) -> tuple[str, float, float] | None:
+    def match_wav_sync(
+        self,
+        wav_bytes: bytes,
+        *,
+        media_playing: bool = False,
+        media_min_confidence: float = 0.86,
+    ) -> tuple[str, float, float] | None:
         """Try local closed-grammar recognition on short WAV bytes.
 
+        Raises confidence threshold automatically while speakers play music/video.
         Returns (canonical_command_text, confidence, latency_ms) or None on miss.
         """
         if not self._available or not wav_bytes or len(wav_bytes) > self._max_wav_bytes:
             return None
+        required_conf = (
+            max(self._min_confidence, media_min_confidence)
+            if media_playing
+            else self._min_confidence
+        )
         t0 = time.perf_counter()
         tmp_path: Path | None = None
         try:
@@ -234,7 +246,7 @@ class LocalFastCommandRecognizer:
             if len(parts) != 3:
                 return None
             conf = float(parts[1])
-            if conf < self._min_confidence:
+            if conf < required_conf:
                 return None
             raw_text = parts[2].strip().lower()
             canonical = _PHRASE_CANONICAL.get(raw_text, raw_text)
@@ -247,9 +259,20 @@ class LocalFastCommandRecognizer:
             if tmp_path is not None:
                 tmp_path.unlink(missing_ok=True)
 
-    async def match_wav(self, wav_bytes: bytes) -> tuple[str, float, float] | None:
+    async def match_wav(
+        self,
+        wav_bytes: bytes,
+        *,
+        media_playing: bool = False,
+        media_min_confidence: float = 0.86,
+    ) -> tuple[str, float, float] | None:
         """Async wrapper returning (command_text, confidence, latency_ms) or None."""
-        return await asyncio.to_thread(self.match_wav_sync, wav_bytes)
+        return await asyncio.to_thread(
+            self.match_wav_sync,
+            wav_bytes,
+            media_playing=media_playing,
+            media_min_confidence=media_min_confidence,
+        )
 
     def close(self) -> None:
         """Terminate the resident worker cleanly."""

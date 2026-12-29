@@ -14,10 +14,10 @@ from pulse.security.policy import ActionTier, PolicyDecision, PolicyEngine
 _DOMAIN_PATTERNS: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
     (
         re.compile(
-            r"(?i)\b(?:search|web|google|fetch|news|latest|today|weather|"
+            r"(?i)\b(?:search|find|web|google|fetch|news|latest|today|weather|"
             r"price|stock|score|who is)\b|https?://"
         ),
-        ("web_search", "web_fetch"),
+        ("smart_search", "active_window_context", "web_search", "web_fetch"),
     ),
     (
         re.compile(
@@ -106,7 +106,15 @@ _DOMAIN_PATTERNS: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
     ),
     (
         re.compile(r"(?i)\b(?:whatsapp|telegram|send|message|msg|chat)\b"),
-        ("send_message", "screen_inspect", "screen_verify", "screen_click_visual", "app_open"),
+        (
+            "send_message",
+            "smart_search",
+            "active_window_context",
+            "screen_inspect",
+            "screen_verify",
+            "screen_click_visual",
+            "app_open",
+        ),
     ),
     (
         re.compile(r"(?i)\b(?:remember|recall|forget|memory|index|rag|docs|notes)\b"),

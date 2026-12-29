@@ -69,6 +69,13 @@ class VoiceConfig(BaseModel):
     input_device: int | str | None = None
     sample_rate: int = 16000
     vad_min_rms: float = 0.0008
+    far_field_vad_min_rms: float = 0.00055
+    media_vad_min_rms: float = 0.0022
+    media_peak_threshold: float = 0.015
+    media_local_cmd_confidence: float = 0.86
+    far_field_agc: bool = True
+    media_echo_suppression: bool = True
+    gossip_filter: bool = True
     fast_silence_duration_ms: int = 480
     silence_duration_ms: int = 750
     max_record_seconds: float = 15.0
