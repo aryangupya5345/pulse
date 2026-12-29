@@ -2,6 +2,19 @@
 
 All notable changes to **Pulse** are documented in this file.
 
+## [1.6.0] - 2026-12-29
+
+### Performance (Siri-Speed Voice & Direct Launch)
+- **Local Closed-Grammar Command Recognizer (`src/pulse/voice/local_cmd.py`):** Persistent Windows `System.Speech` worker matches unambiguous Tier 0 voice commands (`minimize`, `mute`, `new tab`, `scroll down`, `open brave`, `open youtube in brave`) locally in ~9–70 ms (0 API cost, `>= 0.78` confidence) with full fallthrough to Indian-accent cloud STT for everything else.
+- **Direct Instant Tier 0 App, Window & Browser-URL Intents (`src/pulse/core/tier0.py`, `windows_os.py`):**
+  - `open <site> in <browser>` (e.g., `"open youtube in brave"`) launches the dynamically discovered browser directly (~15 ms, bypassing Playwright startup and 2 LLM calls).
+  - `open <app>` dynamically resolves App Paths, Start Menu shortcuts, and UWP URI protocols (`whatsapp:`) in ~15 ms (scripts/installers still gated).
+  - `minimize/maximize/restore [this window|<app>]`, `switch to <app>`, `snap left/right`, and `close this window` execute instantly in ~5 ms without LLM calls.
+- **Persistent PCM TTS Phrase Cache (`src/pulse/voice/tts.py`, `voice_channel.py`):** Caches short spoken acknowledgements (`<= 6 words`) in RAM + `data/tts_cache/` (eliminating 1.7–5.6 s `edge-tts` wait on `"Minimized."`, `"Opened."`, `"Done."`, `"Muted."`, etc.) with background startup pre-warming.
+- **Gemini `3.5-flash-lite` STT & Broken Fallback Fix (`src/pulse/voice/stt.py`, `config/providers.yaml`):** Switched cloud audio STT primary to `gemini-3.5-flash-lite` (1,670 ms vs 2,340–4,506 ms on `2.5-flash`), kept `2.5-flash` as primary text LLM (541 ms warm), and replaced 404ing `gemini-2.5-flash-lite` fallback with `gemini-3.5-flash-lite`.
+- **Adaptive VAD & Startup Warmup (`src/pulse/voice/audio.py`, `voice_channel.py`, `config.py`, `settings.yaml`):** Short-command `fast_silence_duration_ms: 480` (vs `750 ms` for longer utterances, saving ~420 ms per command), 2-block noise calibration, overlapped short chime, and background TLS + recognizer + TTS warmup on hands-free start.
+- **Snappier Playwright Waits (`src/pulse/tools/browser.py`):** Reduced post-navigate/click/type settle delays (`400 -> 150 ms`, `500 -> 250 ms`, `600 -> 300 ms`).
+
 ## [1.5.0] - 2026-12-29
 
 ### Performance & Optimization

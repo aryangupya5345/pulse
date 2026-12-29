@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import re
 import subprocess
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 import edge_tts
 import miniaudio
 import numpy as np
 
-from pulse.config import VoiceConfig
+from pulse.config import VoiceConfig, find_project_root
 from pulse.voice.audio import AudioPlayer
 
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^)]+)\)")
@@ -21,6 +23,46 @@ _URL_RE = re.compile(r"https?://(?:www\.)?([A-Za-z0-9.-]+)(?:/[^\s)]*)?")
 _MD_DECOR_RE = re.compile(r"[`*_~#>]+")
 _SOURCE_LINE_RE = re.compile(r"(?im)^source:\s*.*$")
 _SENTENCE_END_RE = re.compile(r"(.+?(?:[.!?]+(?=\s|$)|\n+))", re.DOTALL)
+
+COMMON_TTS_PHRASES: tuple[str, ...] = (
+    "Done.",
+    "Minimized.",
+    "Maximized.",
+    "Restored.",
+    "Closed.",
+    "Opened.",
+    "Switched.",
+    "Snapped.",
+    "Paused.",
+    "Resumed.",
+    "Muted.",
+    "Unmuted.",
+    "Refreshed.",
+    "New tab.",
+    "Closed tab.",
+    "Next tab.",
+    "Previous tab.",
+    "Scrolled down.",
+    "Scrolled up.",
+    "Zoomed in.",
+    "Zoomed out.",
+    "Zoom reset.",
+    "Fullscreen.",
+    "Locked.",
+    "Dark mode.",
+    "Light mode.",
+    "Desktop.",
+    "Undone.",
+    "Redone.",
+    "Saved.",
+    "Skipped.",
+    "Yes?",
+    "Okay.",
+    "Ready.",
+    "Listening.",
+    "Cancelled.",
+    "Okay, bye.",
+)
 
 
 def clean_text_for_speech(text: str) -> str:
@@ -69,13 +111,66 @@ def decode_mp3_to_pcm16(mp3_bytes: bytes, sample_rate: int = 24000) -> np.ndarra
 
 
 class IndianAccentTTS:
-    """Fast interruptible Indian English TTS with sentence prefetch & barge-in."""
+    """Fast interruptible Indian English TTS with PCM cache, sentence prefetch & barge-in."""
 
-    def __init__(self, voice_cfg: VoiceConfig, player: AudioPlayer | None = None) -> None:
+    def __init__(
+        self,
+        voice_cfg: VoiceConfig,
+        player: AudioPlayer | None = None,
+        cache_dir: Path | None = None,
+    ) -> None:
         self._cfg = voice_cfg
         self.player = player or AudioPlayer()
         self._sapi_proc: subprocess.Popen[str] | None = None
         self.interrupted = False
+        self._cache_dir = cache_dir or (find_project_root() / "data" / "tts_cache")
+        self._pcm_cache: dict[str, np.ndarray[Any, Any]] = {}
+
+    def _cache_key(self, spoken: str) -> str:
+        raw = f"{self._cfg.tts_voice}|{self._cfg.tts_rate}|{spoken.lower().strip()}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+    def _is_cacheable(self, spoken: str) -> bool:
+        return bool(spoken) and len(spoken) <= 48 and len(spoken.split()) <= 6
+
+    def _load_cached_pcm(self, spoken: str) -> np.ndarray[Any, Any] | None:
+        key = self._cache_key(spoken)
+        mem = self._pcm_cache.get(key)
+        if mem is not None:
+            return mem
+        path = self._cache_dir / f"{key}.pcm"
+        if path.is_file():
+            try:
+                pcm = np.frombuffer(path.read_bytes(), dtype=np.int16).copy()
+                if pcm.size > 0:
+                    self._pcm_cache[key] = pcm
+                    return pcm
+            except Exception:
+                return None
+        return None
+
+    def _store_cached_pcm(self, spoken: str, pcm: np.ndarray[Any, Any]) -> None:
+        if not self._is_cacheable(spoken) or pcm.size == 0:
+            return
+        key = self._cache_key(spoken)
+        self._pcm_cache[key] = pcm
+        try:
+            self._cache_dir.mkdir(parents=True, exist_ok=True)
+            (self._cache_dir / f"{key}.pcm").write_bytes(pcm.astype(np.int16).tobytes())
+        except Exception:
+            pass
+
+    async def warm_common_phrases(self, phrases: tuple[str, ...] = COMMON_TTS_PHRASES) -> int:
+        """Best-effort pre-warm of short instant replies into disk + RAM PCM cache."""
+        warmed = 0
+        for phrase in phrases:
+            cleaned = clean_text_for_speech(phrase)
+            if not cleaned or self._load_cached_pcm(cleaned) is not None:
+                continue
+            pcm = await self._synth_pcm(cleaned)
+            if pcm is not None:
+                warmed += 1
+        return warmed
 
     def stop(self) -> None:
         """Immediately stop ongoing speech (barge-in)."""
@@ -89,12 +184,18 @@ class IndianAccentTTS:
         spoken = clean_text_for_speech(text)
         if not spoken:
             return None
+        if self._is_cacheable(spoken):
+            cached = self._load_cached_pcm(spoken)
+            if cached is not None:
+                return cached
         try:
             mp3_bytes = await synthesize_edge_tts_mp3(
                 spoken, voice=self._cfg.tts_voice, rate=self._cfg.tts_rate
             )
             if mp3_bytes:
-                return await asyncio.to_thread(decode_mp3_to_pcm16, mp3_bytes, 24000)
+                pcm = await asyncio.to_thread(decode_mp3_to_pcm16, mp3_bytes, 24000)
+                self._store_cached_pcm(spoken, pcm)
+                return pcm
         except Exception:
             return None
         return None

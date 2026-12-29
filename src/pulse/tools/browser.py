@@ -205,7 +205,7 @@ def register_browser_tools(
         requested_browser = str(args.get("browser", "")).strip() or None
         page = await mgr.get_page(browser=requested_browser)
         await page.goto(url, wait_until="domcontentloaded", timeout=20000)
-        await page.wait_for_timeout(400)
+        await page.wait_for_timeout(150)
         return await snapshot_current(page)
 
     async def handle_snapshot(_args: dict[str, Any]) -> str:
@@ -220,7 +220,7 @@ def register_browser_tools(
             await loc.click(timeout=6000)
         else:
             await page.get_by_text(target, exact=False).first.click(timeout=6000)
-        await page.wait_for_timeout(500)
+        await page.wait_for_timeout(250)
         return await snapshot_current(page)
 
     async def handle_type(args: dict[str, Any]) -> str:
@@ -236,7 +236,7 @@ def register_browser_tools(
         await loc.fill(text, timeout=6000)
         if submit:
             await loc.press("Enter")
-            await page.wait_for_timeout(600)
+            await page.wait_for_timeout(300)
         return await snapshot_current(page)
 
     async def handle_fill_login(args: dict[str, Any]) -> str:

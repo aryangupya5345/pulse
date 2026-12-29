@@ -40,6 +40,58 @@ _VOL_SET_RE = re.compile(
 _BRI_SET_RE = re.compile(
     r"^(?:set\s+)?brightness(?:\s+(?:to|at))?\s+(\d{1,3})\s*%?$", re.IGNORECASE
 )
+_COMPOUND_GUARD_RE = re.compile(
+    r"\b(?:and|then|after|search|play|type|write|click|fill|login|sign\s+in|send|message|"
+    r"msg|find|watch|check|read|save|delete|install|explain|how|why|what)\b",
+    re.IGNORECASE,
+)
+_WIN_VERB_RE = re.compile(
+    r"^(minimize|maximize|restore|focus|switch\s+to)(?:\s+(?:the\s+|this\s+|current\s+|active\s+)?"
+    r"([a-z0-9 .+\-]{2,32}))?$",
+    re.IGNORECASE,
+)
+_SNAP_RE = re.compile(
+    r"^snap(?:\s+(?:this|the|current|active))?(?:\s+window)?\s+(left|right)$",
+    re.IGNORECASE,
+)
+_CLOSE_WIN_RE = re.compile(
+    r"^close(?:\s+(?:this|the|active|current))?\s+window$",
+    re.IGNORECASE,
+)
+_OPEN_SITE_IN_BROWSER_RE = re.compile(
+    r"^(?:open|launch|go\s+to)\s+([a-z0-9.\- ]+?)\s+(?:in|on|using|with)\s+([a-z0-9 .\-]+)$",
+    re.IGNORECASE,
+)
+_OPEN_APP_RE = re.compile(
+    r"^(?:open|launch|start)\s+(?:the\s+)?([a-z0-9 .+\-]{2,36})$",
+    re.IGNORECASE,
+)
+_DOMAIN_RE = re.compile(r"^[a-z0-9][a-z0-9\-]*(?:\.[a-z0-9\-]+)+$", re.IGNORECASE)
+_GENERIC_WINDOW_WORDS = frozenset({"", "this", "window", "app", "screen", "it", "this window"})
+_KNOWN_SITES: dict[str, str] = {
+    "youtube": "https://www.youtube.com",
+    "yt": "https://www.youtube.com",
+    "google": "https://www.google.com",
+    "gmail": "https://mail.google.com",
+    "github": "https://github.com",
+    "chatgpt": "https://chatgpt.com",
+    "netflix": "https://www.netflix.com",
+    "prime": "https://www.primevideo.com",
+    "prime video": "https://www.primevideo.com",
+    "hotstar": "https://www.hotstar.com",
+    "jiohotstar": "https://www.hotstar.com",
+    "spotify": "https://open.spotify.com",
+    "instagram": "https://www.instagram.com",
+    "twitter": "https://x.com",
+    "x": "https://x.com",
+    "reddit": "https://www.reddit.com",
+    "linkedin": "https://www.linkedin.com",
+    "facebook": "https://www.facebook.com",
+    "whatsapp web": "https://web.whatsapp.com",
+    "wikipedia": "https://www.wikipedia.org",
+    "amazon": "https://www.amazon.in",
+    "flipkart": "https://www.flipkart.com",
+}
 
 _DIRECT_SYS: dict[str, str] = {
     "mute": "volume_mute",
@@ -100,7 +152,9 @@ _DIRECT_MEDIA: dict[str, str] = {
 _DIRECT_WINDOW: dict[str, str] = {
     "new tab": "new_tab",
     "open new tab": "new_tab",
+    "open a new tab": "new_tab",
     "close tab": "close_tab",
+    "close this tab": "close_tab",
     "reopen tab": "reopen_tab",
     "next tab": "next_tab",
     "previous tab": "prev_tab",
@@ -110,9 +164,12 @@ _DIRECT_WINDOW: dict[str, str] = {
     "reload": "refresh",
     "reload page": "refresh",
     "go back": "go_back",
+    "go back a page": "go_back",
     "go forward": "go_forward",
     "scroll down": "scroll_down",
+    "scroll down a bit": "scroll_down",
     "scroll up": "scroll_up",
+    "scroll up a bit": "scroll_up",
     "page down": "page_down",
     "page up": "page_up",
     "scroll to top": "scroll_top",
@@ -122,8 +179,12 @@ _DIRECT_WINDOW: dict[str, str] = {
     "reset zoom": "zoom_reset",
     "minimize": "minimize",
     "maximize": "maximize",
+    "restore": "restore",
     "show desktop": "minimize_all",
+    "show my desktop": "minimize_all",
     "minimize all": "minimize_all",
+    "minimize everything": "minimize_all",
+    "hide all windows": "minimize_all",
     "close photo": "press_escape",
     "press escape": "press_escape",
     "undo": "undo",
@@ -200,6 +261,46 @@ class Tier0Executor:
             return f"media:{_DIRECT_MEDIA[norm]}"
         if norm in _DIRECT_WINDOW:
             return f"win:{_DIRECT_WINDOW[norm]}"
+
+        if not _COMPOUND_GUARD_RE.search(norm):
+            snap_m = _SNAP_RE.fullmatch(norm)
+            if snap_m:
+                return f"win:snap_{snap_m.group(1).lower()}"
+            if _CLOSE_WIN_RE.fullmatch(norm):
+                return "win:close"
+            win_m = _WIN_VERB_RE.fullmatch(norm)
+            if win_m:
+                verb = win_m.group(1).lower()
+                action = "focus" if verb.startswith("switch") else verb
+                target = (win_m.group(2) or "").strip()
+                if target in _GENERIC_WINDOW_WORDS:
+                    return f"win:{action}" if action != "focus" else None
+                return f"win:{action}:{target}"
+
+            site_m = _OPEN_SITE_IN_BROWSER_RE.fullmatch(norm)
+            if site_m:
+                raw_site = site_m.group(1).strip().lower()
+                raw_browser = site_m.group(2).strip().lower()
+                url = _KNOWN_SITES.get(raw_site)
+                if url is None and _DOMAIN_RE.fullmatch(raw_site):
+                    url = f"https://{raw_site}"
+                if url is not None:
+                    from pulse.tools.windows_os import discover_app_executable
+
+                    if discover_app_executable(raw_browser) is not None:
+                        return f"open_url:{raw_browser}:{url}"
+
+            open_m = _OPEN_APP_RE.fullmatch(norm)
+            if open_m:
+                raw_target = open_m.group(1).strip().lower()
+                if raw_target not in _KNOWN_SITES and not any(
+                    tok in f" {raw_target} "
+                    for tok in (" in ", " on ", " for ", " with ", " to ", " tab ")
+                ):
+                    from pulse.tools.windows_os import can_resolve_local_app
+
+                    if can_resolve_local_app(raw_target):
+                        return f"open_app:{raw_target}"
         return None
 
     def execute_sync(self, command: str) -> str:
@@ -236,5 +337,27 @@ class Tier0Executor:
         if command.startswith("win:"):
             from pulse.tools.window_manager import _execute_window_action_sync
 
-            return _execute_window_action_sync(command.split(":", 1)[1], "", 4)
+            parts = command.split(":", 2)
+            action = parts[1]
+            win_title = parts[2] if len(parts) == 3 else ""
+            try:
+                return _execute_window_action_sync(action, win_title, 4)
+            except Exception as exc:
+                return str(exc)
+        if command.startswith("open_url:"):
+            from pulse.tools.windows_os import launch_url_in_browser_sync
+
+            _, browser, url = command.split(":", 2)
+            try:
+                return launch_url_in_browser_sync(url, browser)
+            except Exception as exc:
+                return str(exc)
+        if command.startswith("open_app:"):
+            from pulse.tools.windows_os import _launch_app_sync
+
+            target = command.split(":", 1)[1]
+            try:
+                return _launch_app_sync(target)
+            except Exception as exc:
+                return str(exc)
         return f"Unknown Tier 0 command: {command}"

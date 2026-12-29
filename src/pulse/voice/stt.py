@@ -170,44 +170,52 @@ class IndianAccentSTT:
     async def _transcribe_gemini(self, wav_bytes: bytes, api_key: str) -> str:
         b64 = base64.b64encode(wav_bytes).decode("ascii")
         vocab_hint = ", ".join(self._cfg.custom_vocab)
-        payload: dict[str, Any] = {
-            "contents": [
-                {
-                    "role": "user",
-                    "parts": [
-                        {
-                            "text": (
-                                "Transcribe the spoken Indian English (or Hinglish) audio "
-                                "verbatim into clean plain text. "
-                                f"Vocabulary hints: {vocab_hint}. "
-                                "Output ONLY the exact words spoken, no quotes or commentary. "
-                                "If only background noise or silence, output empty text."
-                            )
-                        },
-                        {"inlineData": {"mimeType": "audio/wav", "data": b64}},
-                    ],
-                }
-            ],
-            "generationConfig": {
-                "temperature": 0.0,
-                "thinkingConfig": {"thinkingBudget": 0},
-            },
-        }
-        url = (
-            "https://generativelanguage.googleapis.com/v1beta/models/"
-            "gemini-2.5-flash:generateContent"
-        )
-        resp = await self._client.post(
-            url,
-            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-            json=payload,
-            timeout=httpx.Timeout(15.0),
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-        text = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict)).strip()
-        return text
+        last_err: Exception | None = None
+        # Prefer gemini-3.5-flash-lite (fastest verified audio STT) with 2.5-flash fallback.
+        for model in ("gemini-3.5-flash-lite", "gemini-2.5-flash"):
+            gen_cfg: dict[str, Any] = {"temperature": 0.0}
+            if "2.5" in model:
+                gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+            payload: dict[str, Any] = {
+                "contents": [
+                    {
+                        "role": "user",
+                        "parts": [
+                            {
+                                "text": (
+                                    "Transcribe Indian English/Hinglish verbatim. "
+                                    f"Terms: {vocab_hint}. Plain text only; empty if noise."
+                                )
+                            },
+                            {"inlineData": {"mimeType": "audio/wav", "data": b64}},
+                        ],
+                    }
+                ],
+                "generationConfig": gen_cfg,
+            }
+            url = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model}:generateContent"
+            )
+            try:
+                resp = await self._client.post(
+                    url,
+                    headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                    json=payload,
+                    timeout=httpx.Timeout(12.0),
+                )
+                resp.raise_for_status()
+                data = resp.json()
+                parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                return "".join(
+                    str(p.get("text", "")) for p in parts if isinstance(p, dict)
+                ).strip()
+            except Exception as exc:
+                last_err = exc
+                continue
+        if last_err is not None:
+            raise last_err
+        return ""
 
     async def _transcribe_offline_fallback(self, wav_bytes: bytes) -> str:
         try:

@@ -16,9 +16,82 @@ from pulse.core.agent import PulseEngine
 from pulse.core.schemas import StreamEvent
 from pulse.security.policy import ActionTier
 from pulse.voice.audio import play_chime, record_utterance_vad, record_utterance_vad_detailed
+from pulse.voice.local_cmd import LocalFastCommandRecognizer
 from pulse.voice.stt import IndianAccentSTT
 from pulse.voice.tts import IndianAccentTTS, pop_complete_sentences
 from pulse.voice.wake import wait_for_local_wake_phrase
+
+_TIER0_SPOKEN_MAP: dict[str, str] = {
+    "win:minimize": "Minimized.",
+    "win:maximize": "Maximized.",
+    "win:restore": "Restored.",
+    "win:focus": "Switched.",
+    "win:close": "Closed.",
+    "win:snap_left": "Snapped.",
+    "win:snap_right": "Snapped.",
+    "win:minimize_all": "Desktop.",
+    "win:new_tab": "New tab.",
+    "win:close_tab": "Closed tab.",
+    "win:reopen_tab": "Restored.",
+    "win:next_tab": "Next tab.",
+    "win:prev_tab": "Previous tab.",
+    "win:refresh": "Refreshed.",
+    "win:go_back": "Done.",
+    "win:go_forward": "Done.",
+    "win:scroll_down": "Scrolled down.",
+    "win:scroll_up": "Scrolled up.",
+    "win:page_down": "Scrolled down.",
+    "win:page_up": "Scrolled up.",
+    "win:scroll_top": "Done.",
+    "win:scroll_bottom": "Done.",
+    "win:zoom_in": "Zoomed in.",
+    "win:zoom_out": "Zoomed out.",
+    "win:zoom_reset": "Zoom reset.",
+    "win:press_escape": "Closed.",
+    "win:undo": "Undone.",
+    "win:redo": "Redone.",
+    "win:select_all": "Done.",
+    "win:switch_app": "Switched app.",
+    "win:screenshot_save": "Saved.",
+    "sys:volume_mute": "Muted.",
+    "sys:volume_unmute": "Unmuted.",
+    "sys:volume_up": "Done.",
+    "sys:volume_down": "Done.",
+    "sys:brightness_up": "Done.",
+    "sys:brightness_down": "Done.",
+    "sys:theme_dark": "Dark mode.",
+    "sys:theme_light": "Light mode.",
+    "sys:lock": "Locked.",
+    "media:play_pause": "Done.",
+    "media:fullscreen": "Fullscreen.",
+    "media:exit_fullscreen": "Done.",
+    "media:mute_video": "Muted.",
+    "media:captions_toggle": "Done.",
+    "media:next_episode": "Skipped.",
+    "media:speed_up": "Done.",
+    "media:speed_down": "Done.",
+    "media:forward_10": "Done.",
+    "media:backward_10": "Done.",
+}
+
+
+def short_spoken_for_tier0(command: str, full_reply: str) -> str:
+    """Return ultra-short cache-friendly spoken feedback for instant Tier 0 commands."""
+    if command in _TIER0_SPOKEN_MAP:
+        return _TIER0_SPOKEN_MAP[command]
+    if command.startswith(("open_url:", "open_app:")):
+        if "not found" in full_reply.lower() or "could not" in full_reply.lower():
+            return full_reply
+        return "Opened."
+    if command.startswith("win:"):
+        parts = command.split(":", 2)
+        base = f"win:{parts[1]}"
+        if "no open window" in full_reply.lower() or "no active" in full_reply.lower():
+            return full_reply
+        return _TIER0_SPOKEN_MAP.get(base, "Done.")
+    if command.startswith(("sys:volume_set:", "sys:brightness_set:")):
+        return "Done."
+    return full_reply
 
 _YES_WORDS = {
     "yes",
@@ -122,7 +195,55 @@ class VoiceChannel:
             providers_cfg=engine.providers_cfg,
         )
         self.tts = IndianAccentTTS(engine.settings.voice)
+        self.local_cmd = LocalFastCommandRecognizer()
         self._flat_mic_warned = False
+        self._warmup_tasks: list[asyncio.Task[Any]] = []
+
+    async def _preconnect_cloud_tls(self) -> None:
+        with contextlib.suppress(Exception):
+            await self.engine.http_client.head(
+                "https://generativelanguage.googleapis.com", timeout=4.0
+            )
+
+    def start_background_warmup(self) -> None:
+        """Pre-warm TLS socket, local command recognizer, and cached TTS phrases in background."""
+        if self._warmup_tasks:
+            return
+        self._warmup_tasks = [
+            asyncio.create_task(self._preconnect_cloud_tls()),
+            asyncio.create_task(self.local_cmd.warmup()),
+            asyncio.create_task(self.tts.warm_common_phrases()),
+        ]
+
+    async def _execute_tier0_fast(
+        self,
+        command: str,
+        spoken: str,
+        *,
+        stt_provider: str,
+        stt_ms: float,
+    ) -> bool:
+        """Execute instant Tier 0 action immediately, then play cached short confirmation."""
+        t0 = time.perf_counter()
+        if command == "unload_local":
+            unloaded = await self.engine.unload_local_models()
+            reply = (
+                f"Unloaded local model(s): {', '.join(unloaded)}"
+                if unloaded
+                else "No local Ollama models loaded."
+            )
+        else:
+            reply = await asyncio.to_thread(self.engine.tier0.execute_sync, command)
+        exec_ms = (time.perf_counter() - t0) * 1000.0
+        self.console.print(
+            f"[bold green]you ({stt_provider}, {stt_ms:.0f}ms)>[/bold green] {spoken}"
+        )
+        self.console.print(
+            f"[bold cyan]pulse>[/bold cyan] {reply} [dim](local-tier0, {exec_ms:.0f}ms)[/dim]"
+        )
+        spoken_ack = short_spoken_for_tier0(command, reply)
+        await self.tts.speak(spoken_ack)
+        return self.tts.interrupted
 
     async def _voice_approval_cb(
         self, tool_name: str, _reason: str, _tier: ActionTier, args: dict[str, Any]
@@ -248,8 +369,9 @@ class VoiceChannel:
         Returns (handled_turn, interrupted_by_barge_in).
         """
         self.tts.stop()
+        chime_task: asyncio.Task[None] | None = None
         if play_listen_chime:
-            await asyncio.to_thread(play_chime, 880.0, 0.06)
+            chime_task = asyncio.create_task(asyncio.to_thread(play_chime, 880.0, 0.04))
         self.console.print("[cyan]Listening...[/cyan]")
 
         rec = await record_utterance_vad_detailed(
@@ -257,9 +379,13 @@ class VoiceChannel:
             sample_rate=self.engine.settings.voice.sample_rate,
             min_rms_threshold=self.engine.settings.voice.vad_min_rms,
             silence_duration_ms=self.engine.settings.voice.silence_duration_ms,
+            fast_silence_duration_ms=self.engine.settings.voice.fast_silence_duration_ms,
             max_record_s=self.engine.settings.voice.max_record_seconds,
             no_speech_timeout_s=no_speech_timeout_s,
         )
+        if chime_task is not None and not chime_task.done():
+            with contextlib.suppress(Exception):
+                await chime_task
         if not rec.wav_bytes:
             if rec.peak_rms <= 0.00005 and not self._flat_mic_warned:
                 self._flat_mic_warned = True
@@ -270,6 +396,23 @@ class VoiceChannel:
             return False, False
         self._flat_mic_warned = False
         wav = rec.wav_bytes
+
+        # Ultra-fast zero-API local closed-grammar check for unambiguous Tier 0 commands.
+        if not require_wake:
+            local_hit = await self.local_cmd.match_wav(wav)
+            if local_hit is not None:
+                local_text, _conf, local_ms = local_hit
+                local_tier0 = self.engine.tier0.match(local_text)
+                if local_tier0 is not None:
+                    interrupted = await self._execute_tier0_fast(
+                        local_tier0,
+                        local_text,
+                        stt_provider="local-cmd",
+                        stt_ms=local_ms,
+                    )
+                    if interrupted:
+                        self.console.print("[dim yellow](interrupted — listening)[/dim yellow]")
+                    return True, interrupted
 
         stt_res = await self.stt.transcribe(wav)
         spoken = stt_res.text.strip()
@@ -291,15 +434,32 @@ class VoiceChannel:
                     play_listen_chime=True,
                 )
 
+        # Fast-path Tier 0 even when recognized via cloud STT (runs before TTS, uses cached ack).
+        lowered = spoken.lower().strip(".!? ")
+        if lowered in {"stop", "exit", "bye", "quit", "goodbye", "stop listening", "band karo"}:
+            self.console.print(
+                f"[bold green]you ({stt_res.provider}, {stt_res.latency_ms:.0f}ms)>[/bold green] "
+                f"{spoken}"
+            )
+            await self.tts.speak("Okay, bye.", allow_barge_in=False)
+            raise KeyboardInterrupt
+
+        tier0_cmd = self.engine.tier0.match(spoken)
+        if tier0_cmd is not None:
+            interrupted = await self._execute_tier0_fast(
+                tier0_cmd,
+                spoken,
+                stt_provider=stt_res.provider,
+                stt_ms=stt_res.latency_ms,
+            )
+            if interrupted:
+                self.console.print("[dim yellow](interrupted — listening)[/dim yellow]")
+            return True, interrupted
+
         self.console.print(
             f"[bold green]you ({stt_res.provider}, {stt_res.latency_ms:.0f}ms)>[/bold green] "
             f"{spoken}"
         )
-        lowered = spoken.lower().strip(".!? ")
-        if lowered in {"stop", "exit", "bye", "quit", "goodbye", "stop listening", "band karo"}:
-            await self.tts.speak("Okay, bye.", allow_barge_in=False)
-            raise KeyboardInterrupt
-
         interrupted = await self._stream_and_speak(
             spoken, session_id=session_id, mode=mode
         )
@@ -319,6 +479,7 @@ class VoiceChannel:
         wake_phrases = self.engine.settings.voice.wake_phrases
         active_until = 0.0 if require_wake else float("inf")
 
+        self.start_background_warmup()
         self.console.print(
             "[bold cyan]Pulse Active Voice ready.[/bold cyan] "
             + (
@@ -328,48 +489,55 @@ class VoiceChannel:
             )
         )
 
-        while True:
-            try:
-                now = time.monotonic()
-                if require_wake and now > active_until:
-                    self.console.print(
-                        f"[dim]Standby (say '{wake_phrases[0]}' or Ctrl+C)...[/dim]"
-                    )
-                    heard_wake = await wait_for_local_wake_phrase(wake_phrases)
-                    if heard_wake is None:
-                        # Fallback to short VAD wake check if System.Speech unavailable
-                        handled, interrupted = await self.run_once(
-                            session_id=session_id,
-                            mode=mode,
-                            require_wake=True,
-                            no_speech_timeout_s=8.0,
-                            play_listen_chime=False,
+        try:
+            while True:
+                try:
+                    now = time.monotonic()
+                    if require_wake and now > active_until:
+                        self.console.print(
+                            f"[dim]Standby (say '{wake_phrases[0]}' or Ctrl+C)...[/dim]"
                         )
-                        if handled:
-                            active_until = time.monotonic() + followup_window
-                        continue
+                        heard_wake = await wait_for_local_wake_phrase(wake_phrases)
+                        if heard_wake is None:
+                            # Fallback to short VAD wake check if System.Speech unavailable
+                            handled, interrupted = await self.run_once(
+                                session_id=session_id,
+                                mode=mode,
+                                require_wake=True,
+                                no_speech_timeout_s=8.0,
+                                play_listen_chime=False,
+                            )
+                            if handled:
+                                active_until = time.monotonic() + followup_window
+                            continue
 
-                    await asyncio.to_thread(play_chime, 920.0, 0.06)
-                    active_until = time.monotonic() + followup_window
+                        await asyncio.to_thread(play_chime, 920.0, 0.045)
+                        active_until = time.monotonic() + followup_window
 
-                handled, interrupted = await self.run_once(
-                    session_id=session_id,
-                    mode=mode,
-                    require_wake=False,
-                    no_speech_timeout_s=followup_window if require_wake else 8.0,
-                    play_listen_chime=not require_wake or now <= active_until,
-                )
-                if handled:
-                    active_until = time.monotonic() + followup_window
-                    if interrupted:
-                        # Barge-in: immediately loop back with chime skipped for instant reply
-                        continue
-                elif require_wake:
-                    # Active follow-up window expired silently
-                    active_until = 0.0
-                    await asyncio.to_thread(play_chime, 520.0, 0.07)
-            except KeyboardInterrupt:
-                break
-            except Exception as exc:
-                self.console.print(f"[red]Voice turn error:[/red] {exc}")
-                await asyncio.sleep(0.4)
+                    handled, interrupted = await self.run_once(
+                        session_id=session_id,
+                        mode=mode,
+                        require_wake=False,
+                        no_speech_timeout_s=followup_window if require_wake else 8.0,
+                        play_listen_chime=not require_wake or now <= active_until,
+                    )
+                    if handled:
+                        active_until = time.monotonic() + followup_window
+                        if interrupted:
+                            # Barge-in: immediately loop back with chime skipped for instant reply
+                            continue
+                    elif require_wake:
+                        # Active follow-up window expired silently
+                        active_until = 0.0
+                        await asyncio.to_thread(play_chime, 520.0, 0.05)
+                except KeyboardInterrupt:
+                    break
+                except Exception as exc:
+                    self.console.print(f"[red]Voice turn error:[/red] {exc}")
+                    await asyncio.sleep(0.3)
+        finally:
+            for t in self._warmup_tasks:
+                if not t.done():
+                    t.cancel()
+            self._warmup_tasks.clear()
+            self.local_cmd.close()

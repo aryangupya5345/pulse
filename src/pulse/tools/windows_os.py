@@ -166,6 +166,42 @@ def _clipboard_write_sync(text: str) -> None:
     )
 
 
+def _has_uri_protocol(scheme: str) -> bool:
+    """Dynamically check if a Windows app URI scheme (e.g. 'whatsapp:') is registered."""
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, scheme.rstrip(":")):
+            return True
+    except OSError:
+        return False
+
+
+def can_resolve_local_app(target: str) -> bool:
+    """Fast cached check whether target maps to a known/installed local Windows app."""
+    low = target.strip().lower()
+    if not low or low.endswith((".ps1", ".bat", ".cmd", ".vbs", ".msi")):
+        return False
+    if low in _COMMON_APPS:
+        return True
+    if discover_app_executable(low) is not None:
+        return True
+    norm = _normalize_app_query(low)
+    apps = discover_start_menu_apps()
+    if low in apps or norm in apps:
+        return True
+    return bool(low.isalpha() and len(low) >= 4 and _has_uri_protocol(low))
+
+
+def launch_url_in_browser_sync(url: str, browser: str) -> str:
+    """Open URL directly in any dynamically discovered browser (~15ms, no Playwright)."""
+    exe = discover_app_executable(browser)
+    if exe is None:
+        raise FileNotFoundError(f"Browser '{browser}' not found on this PC.")
+    subprocess.Popen([str(exe), url], shell=False)
+    return f"Opened {url} in {browser.strip().title()}."
+
+
 def _launch_app_sync(target: str) -> str:
     cleaned = target.strip()
     low = cleaned.lower()
@@ -207,6 +243,10 @@ def _launch_app_sync(target: str) -> str:
     if exe:
         subprocess.Popen([exe], shell=False)
         return f"Launched executable: {exe}"
+
+    if norm.isalpha() and len(norm) >= 4 and _has_uri_protocol(norm):
+        os.startfile(f"{norm}:")
+        return f"Opened {cleaned} ({norm}:)"
 
     raise FileNotFoundError(
         f"Could not find installed app matching '{cleaned}'. Try app_list first."

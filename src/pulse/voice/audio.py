@@ -115,7 +115,7 @@ def resolve_output_rate(preferred_rate: int = 24000) -> int:
     return resolved
 
 
-def play_chime(freq_hz: float = 880.0, duration_s: float = 0.065) -> None:
+def play_chime(freq_hz: float = 880.0, duration_s: float = 0.045) -> None:
     """Play a soft short chime on the active output device."""
     try:
         import sounddevice as sd
@@ -257,7 +257,8 @@ def record_utterance_vad_detailed_sync(
     device: int | str | None = None,
     sample_rate: int = 16000,
     min_rms_threshold: float = 0.0025,
-    silence_duration_ms: int = 600,
+    silence_duration_ms: int = 750,
+    fast_silence_duration_ms: int | None = None,
     max_record_s: float = 15.0,
     no_speech_timeout_s: float = 6.0,
     stop_event: threading.Event | None = None,
@@ -270,11 +271,18 @@ def record_utterance_vad_detailed_sync(
     block_size = int(in_rate * block_ms / 1000)
     pre_roll_blocks = 6
     silence_blocks_needed = max(4, int(silence_duration_ms / block_ms))
+    fast_silence_blocks = (
+        max(4, int(fast_silence_duration_ms / block_ms))
+        if fast_silence_duration_ms is not None
+        else silence_blocks_needed
+    )
+    short_utterance_blocks = int(1800 / block_ms)  # < 1.8s => crisp single command
 
     ring_pre: list[np.ndarray[Any, Any]] = []
     captured: list[np.ndarray[Any, Any]] = []
     noise_samples: list[float] = []
     speech_started = False
+    speech_blocks = 0
     silent_blocks = 0
     peak_rms = 0.0
     noise_floor = 0.0
@@ -302,7 +310,7 @@ def record_utterance_vad_detailed_sync(
             rms = compute_rms(mono)
             peak_rms = max(peak_rms, rms)
 
-            if len(noise_samples) < 3:
+            if len(noise_samples) < 2:
                 noise_samples.append(rms)
                 ring_pre.append(mono)
                 continue
@@ -316,6 +324,7 @@ def record_utterance_vad_detailed_sync(
                     ring_pre.pop(0)
                 if rms >= threshold:
                     speech_started = True
+                    speech_blocks = 1
                     captured.extend(ring_pre)
                     silent_blocks = 0
                 else:
@@ -324,9 +333,15 @@ def record_utterance_vad_detailed_sync(
                         noise_samples.pop(0)
             else:
                 captured.append(mono)
+                speech_blocks += 1
                 if rms < threshold * 0.78:
                     silent_blocks += 1
-                    if silent_blocks >= silence_blocks_needed:
+                    needed = (
+                        fast_silence_blocks
+                        if speech_blocks < short_utterance_blocks
+                        else silence_blocks_needed
+                    )
+                    if silent_blocks >= needed:
                         break
                 else:
                     silent_blocks = 0
@@ -389,7 +404,8 @@ async def record_utterance_vad_detailed(
     device: int | str | None = None,
     sample_rate: int = 16000,
     min_rms_threshold: float = 0.0025,
-    silence_duration_ms: int = 600,
+    silence_duration_ms: int = 750,
+    fast_silence_duration_ms: int | None = None,
     max_record_s: float = 15.0,
     no_speech_timeout_s: float = 6.0,
     stop_event: threading.Event | None = None,
@@ -401,6 +417,7 @@ async def record_utterance_vad_detailed(
         sample_rate=sample_rate,
         min_rms_threshold=min_rms_threshold,
         silence_duration_ms=silence_duration_ms,
+        fast_silence_duration_ms=fast_silence_duration_ms,
         max_record_s=max_record_s,
         no_speech_timeout_s=no_speech_timeout_s,
         stop_event=stop_event,
@@ -412,7 +429,8 @@ async def record_utterance_vad(
     device: int | str | None = None,
     sample_rate: int = 16000,
     min_rms_threshold: float = 0.0025,
-    silence_duration_ms: int = 600,
+    silence_duration_ms: int = 750,
+    fast_silence_duration_ms: int | None = None,
     max_record_s: float = 15.0,
     no_speech_timeout_s: float = 6.0,
     stop_event: threading.Event | None = None,
@@ -423,6 +441,7 @@ async def record_utterance_vad(
         sample_rate=sample_rate,
         min_rms_threshold=min_rms_threshold,
         silence_duration_ms=silence_duration_ms,
+        fast_silence_duration_ms=fast_silence_duration_ms,
         max_record_s=max_record_s,
         no_speech_timeout_s=no_speech_timeout_s,
         stop_event=stop_event,
